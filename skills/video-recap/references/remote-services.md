@@ -12,7 +12,7 @@
 
 ## 严格离线脚本
 
-`probe.py`、`frames.py`、`render.py`、`check.py`、`plan.py`、`export_jianying.py`、`dashboard.py`（仅 `127.0.0.1` 只读回环）与 `library.py` 全程离线，不上传素材或文稿。
+`probe.py`、`frames.py`、`render.py`、`check.py`、`plan.py` 与 `export_jianying.py` 全程离线，不上传素材或文稿。
 
 ## 密钥与授权约定
 

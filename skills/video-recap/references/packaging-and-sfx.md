@@ -38,7 +38,7 @@ python3 scripts/packaging.py apply timeline.json --theme portrait-stage \
 
 ## 3. 真实素材音效与防撞人声
 
-音效一律使用真实音频素材（通过 `library.py` 或用户目录检索），不手写合成波形：
+音效一律使用真实音频素材（由用户本地目录提供），不手写合成波形：
 
 ```bash
 python3 scripts/packaging.py place-sfx timeline.json --sfx sfx.json --out timeline.json

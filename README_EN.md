@@ -1,4 +1,4 @@
-<!-- Last synced with README.md: 2026-11-25 -->
+<!-- Last synced with README.md: 2026-12-18 -->
 <p align="center">
   <img src="https://raw.githubusercontent.com/zenstory-ai/zenstory/main/apps/web/public/brand/zenstory-ai-mark.svg" alt="ZenStory AI" width="76" height="76">
 </p>
@@ -80,12 +80,11 @@ flowchart LR
     tl --> render["Final Render (-14 LUFS)<br/>render.py → final.mp4"]
     tl --> check["Physical QC & Hints<br/>check.py → check.json"]
     tl --> jy["JianYing Multi-Track Draft<br/>export_jianying.py"]
-    tl --> dash["Dashboard & Asset Library<br/>dashboard.py · library.py"]
 ```
 
 | Skill | Components | Core Deliverables |
 |---|---|---|
-| [`video-recap`](skills/video-recap/) | 6 core atomic CLIs (`probe.py`, `frames.py`, `transcribe.py`, `tts.py`, `render.py`, `check.py`) + 5 optional companion tools (`packaging.py`, `export_jianying.py`, `dashboard.py`, `library.py`, `plan.py`) | `out/final.mp4`, `timeline.json`, `check.json`, `out/review.html`, `out/jianying_draft/` |
+| [`video-recap`](skills/video-recap/) | 6 core atomic CLIs (`probe.py`, `frames.py`, `transcribe.py`, `tts.py`, `render.py`, `check.py`) + 3 optional companion tools (`packaging.py`, `export_jianying.py`, `plan.py`) | `out/final.mp4`, `timeline.json`, `check.json`, `out/jianying_draft/` |
 | [`video-reference`](skills/video-reference/) | 1 local-only analyzer CLI (`analyze_reference.py`): measures cuts, shot-length stats, loudness/audio density, and renders a contact sheet | `reference_metrics.json`, `contact_sheet.jpg`, `REFERENCE_NOTES.md` |
 
 ## Install
@@ -163,28 +162,21 @@ Cut /path/to/interview.mp4 into a 90-second 9:16 vertical highlight with blurred
 # 3. 3:4 full-bleed drama packaging (Remotion motion callouts + JianYing/CapCut draft)
 Edit /path/to/clip.mp4 as a 3:4 full-bleed recap with Remotion frameless stacked callouts and transition SFX, render the final video, and export a JianYing draft.
 
-# 4. Local screening & review
-Build an offline review.html or launch the read-only local dashboard to inspect the cut, synced subtitles, and review hints.
-
-# 5. Reference video breakdown (video-reference)
+# 4. Reference video breakdown (video-reference)
 Analyze /path/to/reference.mp4 for shot pacing, dialogue balance, and visual layout, and distill reusable notes into REFERENCE_NOTES.md.
 ```
 
-## Screening dashboard & JianYing export preview
+## JianYing export preview
 
-Beyond rendering the final MP4, export a multi-track JianYing/CapCut draft for fine-tuning or open the zero-server screening dashboard in your browser:
+Beyond rendering the final MP4, export a multi-track JianYing/CapCut draft for fine-tuning:
 
 <img alt="Exported JianYing multi-track draft: source clips, narration, BGM, SFX, and captions on separate tracks" src="docs/jianying-export.jpg" width="100%">
-
-<img alt="Screening dashboard film view: playback synced with shot and subtitle timelines" src="docs/dashboard-film.png" width="100%">
-
-<img alt="Screening dashboard library view: cross-project materials, audio preview, and themes" src="docs/dashboard-templates.png" width="100%">
 
 ## Documentation
 
 | Category | Links |
 |---|---|
-| **Editorial Craft & Skill Specs** | [Editorial Craft](skills/video-recap/references/editorial-craft.md) · [Long-Form Recap & plan.py](skills/video-recap/references/long-form.md) · [Long-Form Script & Read-Through](skills/video-recap/references/long-form-script.md) · [Packaging & SFX](skills/video-recap/references/packaging-and-sfx.md) · [timeline.json v3 Contract](skills/video-recap/references/timeline-schema.md) · [JianYing Export](skills/video-recap/references/jianying-export.md) · [Dashboard & Library](skills/video-recap/references/material-library.md) · [Remote Services](skills/video-recap/references/remote-services.md) |
+| **Editorial Craft & Skill Specs** | [Editorial Craft](skills/video-recap/references/editorial-craft.md) · [Long-Form Recap & plan.py](skills/video-recap/references/long-form.md) · [Long-Form Script & Read-Through](skills/video-recap/references/long-form-script.md) · [Packaging & SFX](skills/video-recap/references/packaging-and-sfx.md) · [timeline.json v3 Contract](skills/video-recap/references/timeline-schema.md) · [JianYing Export](skills/video-recap/references/jianying-export.md) · [Remote Services](skills/video-recap/references/remote-services.md) |
 | **Architecture & Boundaries** | [Architecture Overview (ZH)](docs/architecture.md) · [Production Boundaries (ZH)](docs/production-boundaries.md) · [Multi-track Timeline & JianYing Protocol](docs/timeline-and-jianying.md) · [Test Suite (ZH)](tests/README.md) |
 | **Case Study & Guides** | [*Guohuo* Archived Showcase](examples/guohuo-60s/) · [Recap Script Writing (ZH)](docs/video-recap-script-writing.md) · [Grounding Analysis Without Invented Plot (ZH)](docs/ai-video-analysis-without-invented-plot.md) |
 

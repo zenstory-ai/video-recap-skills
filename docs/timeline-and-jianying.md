@@ -1,6 +1,6 @@
 # Multi-track timeline (`timeline.json` v3) + optional 剪映 export
 
-`timeline.json` (`schema_version: 3`) is the single backend-neutral machine contract shared by `render.py`, `check.py`, `packaging.py`, `dashboard.py`, `library.py`, and the standalone 剪映 / CapCut exporter `export_jianying.py`. `ffmpeg` (via `render.py`) remains the canonical renderer; `export_jianying.py` consumes the exact same `timeline.json` to emit an editable multi-track draft. All times are in seconds and volumes are linear gains, with zero editor-specific units.
+`timeline.json` (`schema_version: 3`) is the single backend-neutral machine contract shared by `render.py`, `check.py`, `packaging.py`, `plan.py`, and the standalone 剪映 / CapCut exporter `export_jianying.py`. `ffmpeg` (via `render.py`) remains the canonical renderer; `export_jianying.py` consumes the exact same `timeline.json` to emit an editable multi-track draft. All times are in seconds and volumes are linear gains, with zero editor-specific units.
 
 ## `timeline.json` schema v3
 

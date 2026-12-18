@@ -4,14 +4,14 @@
 
 通用 AI 视频剪辑与解说制作 skill 包。`skills/` 下两个自包含技能（`1 + 1` 结构）：
 
-- `video-recap`：通用视频剪辑与解说生产技能。创作判断（看拼图选镜、定主线、写旁白、安排原声与包装）归宿主多模态 Agent 并记录在纯 Markdown 工作区；机械执行收敛为 6 支无状态核心原子 CLI（`probe.py`、`frames.py`、`transcribe.py`、`tts.py`、`render.py`、`check.py`）与 5 支单向配套叶工具（`packaging.py`、`export_jianying.py`、`dashboard.py`、`library.py`、`plan.py`），统一通过单一规范 `timeline.json` v3 协作。
+- `video-recap`：通用视频剪辑与解说生产技能。创作判断（看拼图选镜、定主线、写旁白、安排原声与包装）归宿主多模态 Agent 并记录在纯 Markdown 工作区；机械执行收敛为 6 支无状态核心原子 CLI（`probe.py`、`frames.py`、`transcribe.py`、`tts.py`、`render.py`、`check.py`）与 3 支单向配套叶工具（`packaging.py`、`export_jianying.py`、`plan.py`），统一通过单一规范 `timeline.json` v3 协作。
 - `video-reference`：不在默认生产路径上，按需本地实测优秀成片的镜头节奏、响度密度并抽帧拼图（`analyze_reference.py`），辅助 Agent 写出脱敏 Markdown 参考笔记 `REFERENCE_NOTES.md`。
 - 架构与模块划分见 `docs/architecture.md`；能力边界与验收原则见 `docs/production-boundaries.md`。
 - 分发渠道：Claude 插件（`.claude-plugin/`，OpenClaw 的 `plugins install` 也读它）、源码 Release（`.release/policy.json`）和 ClawHub（`.clawhub/`）。
 
 ## 改动前必须知道的规矩
 
-- **每个 skill 自包含**：`skills/<name>/scripts/` 只 import 本技能的模块，源码与 markdown 不出现兄弟 skill 的路径；`video-recap` 内核心模块严禁反向导入 5 支配套叶工具，叶工具之间互不导入，统一以 `timeline.json` 与工作区文件交接。
+- **每个 skill 自包含**：`skills/<name>/scripts/` 只 import 本技能的模块，源码与 markdown 不出现兄弟 skill 的路径；`video-recap` 内核心模块严禁反向导入 3 支配套叶工具，叶工具之间互不导入，统一以 `timeline.json` 与工作区文件交接。
 - **硬性防膨胀预算（`tests/orchestrator/test_test_suite_architecture.py` 守）**：
   - 技能散文按字符计：单份 `SKILL.md <= 4,300` 字符、单份 `references/*.md <= 2,500` 字符、全仓 `skills/**/*.md <= 22,000` 字符。
   - 运行时 Python 预算：单文件 `<= 550` 行、全仓 `skills/*/scripts/**/*.py <= 5,600` 行、单技能 `<= 20` 个 `.py` 文件、环境变量总数 `<= 25` 个、skill 内 import 图无环。

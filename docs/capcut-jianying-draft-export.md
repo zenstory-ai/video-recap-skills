@@ -37,7 +37,7 @@
 
 与按月订阅的封闭式剪辑平台不同，本仓库默认在本地即可跑完完整流程，云端服务完全按需配置：
 
-- **纯本地零额外费用**：看片由宿主多模态 Agent 直接看 `frames.py` 拼图；转写优先读外挂/内封字幕或本机 Whisper；配音支持纯离线本机引擎（`--engine local`）；剪辑、混音、字幕烧录、物理质检、静态审片页与剪映导出仅依赖 Python 标准库和 `ffmpeg`（Remotion 动效包装在本地 Node 无头渲染）。
+- **纯本地零额外费用**：看片由宿主多模态 Agent 直接看 `frames.py` 拼图；转写优先读外挂/内封字幕或本机 Whisper；配音支持纯离线本机引擎（`--engine local`）；剪辑、混音、字幕烧录、物理质检与剪映导出仅依赖 Python 标准库和 `ffmpeg`（Remotion 动效包装在本地 Node 无头渲染）。
 - **按需接入云端配音或转写**：需要更自然的中文或多语种旁白时，可显式启用 Fish Audio（`tts.py --engine fish`，默认免费层模型 `s2.1-pro-free`，支持 `--whole-article` 整篇连续合成与 `spoken_text` 单独校音）、OpenAI TTS 或自托管 IndexTTS；详见[远程调用披露](../skills/video-recap/references/remote-services.md)。
 
 ## 能力边界
