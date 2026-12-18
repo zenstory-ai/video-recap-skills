@@ -12,6 +12,7 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- **开工前环境与素材风险自检（`probe.py --preflight`）**：`probe.py` 输出自动附带 `preflight` 能力探测与风险列表（支持无素材单跑 `--preflight` 及 `--srt` / `--bgm` / `--remotion-dir`），在正式剪辑前检测缺字幕/ASR、未配 Fish Audio 等高质量 TTS（将退回系统机械音）、缺 Node/Remotion 动态包装、缺独立 BGM 等缺口；`SKILL.md` 与参考文档要求动工前先向用户摊牌风险并确认补齐或降级后再开剪。
 - **片尾平滑收束淡出**：`timeline.json` 新增 `end_fade_s` 与 `render.py --end-fade`，支持全片片尾音画淡出且绝不压暗或压低最后一句人声（分块渲染同步支持）。
 - **RTL 语种 ASS 字幕兼容**：`_subtitles.py` 自动或按配置（`rtl` / `language` / `encoding`）输出 `Encoding=-1`，补齐 RTL 整词换行与阿拉伯标点处理。
 - **逐镜 `focus` 与横转竖预检**：`plan.py` 支持单镜头/单条 `focus` 透传与同源删停顿跳接构图一致性检查；`frames.py` 新增 `--aspect` / `--focus` 竖屏裁切预览。

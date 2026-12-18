@@ -23,6 +23,7 @@ def test_probe_multi_source_scenes_and_silence(synthetic_media: dict[str, Path],
     assert s1["width"] == 320 and s1["height"] == 240 and s1["has_audio"] is True
     assert s2["width"] == 240 and s2["height"] == 320 and s2["has_audio"] is False
     assert isinstance(s1["cuts"], list) and isinstance(s1["silences"], list)
+    assert isinstance(data.get("preflight"), dict) and isinstance(data["preflight"]["risks"], list)
 
 
 def test_frames_contact_sheet_and_cropped_extract(synthetic_media: dict[str, Path], tmp_path: Path) -> None:
@@ -193,3 +194,59 @@ def test_frames_aspect_and_focus_cover_crop_preview(synthetic_media: dict[str, P
 
     with pytest.raises(ValueError, match="--aspect"):
         frames.main([str(synthetic_media["v1"]), "--at", "0.5", "--focus", "0.5,0.5", "--out", str(tmp_path / "bad.jpg")])
+
+
+def test_probe_preflight_surfaces_missing_subtitles_tts_remotion_and_bgm(monkeypatch, tmp_path: Path, capsys) -> None:
+    for var in (
+        "WHISPER_MODEL_PATH", "ASR_API_URL", "ASR_API_KEY",
+        "FISH_API_KEY", "FISH_AUDIO_API_KEY", "FISH_VOICE_ID",
+        "INDEX_TTS_ENDPOINT", "OPENAI_API_KEY", "TTS_API_URL",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    clip = tmp_path / "ep1.mp4"
+    clip.write_bytes(b"")
+    src = [{"id": "s1", "path": str(clip), "has_video": True, "has_audio": True, "subtitle_streams": []}]
+
+    # Worst-case bare environment: ffmpeg/ffprobe present, local OS say only, no SRT/ASR, no Fish, no Node, no BGM.
+    monkeypatch.setattr(probe, "has_tool", lambda name: f"/usr/bin/{name}" if name in {"ffmpeg", "ffprobe", "say"} else None)
+    bare = probe.preflight_report(src)
+    bare_codes = {r["code"] for r in bare["risks"]}
+    assert bare["ready_for_best_quality"] is False
+    assert {"no_subtitles_or_asr", "tts_local_fallback_only", "remotion_unavailable", "no_bgm_provided"} <= bare_codes
+    assert bare["capabilities"]["tts"]["best_engine"] == "local"
+    assert bare["capabilities"]["subtitles"]["best_provider"] == "none"
+
+    # Whisper fallback + Fish without voice ID + Node without cached node_modules -> medium/low hints only.
+    monkeypatch.setenv("FISH_API_KEY", "test-key")
+    monkeypatch.setattr(probe, "has_tool", lambda name: f"/usr/bin/{name}" if name in {"ffmpeg", "ffprobe", "whisper", "node", "npx", "npm"} else None)
+    mid = probe.preflight_report(src, remotion_dir=tmp_path / "empty_remotion")
+    mid_codes = {r["code"] for r in mid["risks"]}
+    assert "no_subtitle_file_asr_fallback" in mid_codes
+    assert "fish_voice_id_unset" in mid_codes
+    assert "remotion_not_preinstalled" in mid_codes
+    assert "tts_local_fallback_only" not in mid_codes
+
+    # Fully configured setup: sidecar ep1.zh.srt, Fish + voice_id, cached Remotion node_modules, BGM -> ready.
+    (tmp_path / "ep1.zh.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nHi\n", encoding="utf-8")
+    bgm = tmp_path / "bed.wav"
+    bgm.write_bytes(b"")
+    rem_dir = tmp_path / "remotion_proj"
+    (rem_dir / "node_modules").mkdir(parents=True)
+    monkeypatch.setenv("FISH_VOICE_ID", "voice_01")
+    ready = probe.preflight_report(src, bgm=bgm, remotion_dir=rem_dir)
+    assert ready["ready_for_best_quality"] is True
+    assert ready["risks"] == []
+    assert ready["capabilities"]["subtitles"]["best_provider"] == "srt"
+    assert ready["capabilities"]["tts"]["best_engine"] == "fish"
+    assert ready["capabilities"]["packaging"]["best_mode"] == "remotion_ready"
+
+    # CLI --preflight works with zero media files and prints JSON cleanly.
+    monkeypatch.setattr(probe, "has_tool", lambda name: None)
+    out_p = tmp_path / "preflight.json"
+    rc = probe.main(["--preflight", "--out", str(out_p)])
+    assert rc == 0 and out_p.is_file()
+    saved = json.loads(out_p.read_text(encoding="utf-8"))
+    assert saved["sources"] == []
+    assert any(r["code"] == "missing_ffmpeg_ffprobe" and r["severity"] == "blocker" for r in saved["preflight"]["risks"])
+    assert "preflight:" in capsys.readouterr().err
