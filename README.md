@@ -79,12 +79,11 @@ flowchart LR
     tl --> render["成片渲染 (-14 LUFS)<br/>render.py → final.mp4"]
     tl --> check["物理体检与复核清单<br/>check.py → check.json"]
     tl --> jy["剪映多轨草稿<br/>export_jianying.py"]
-    tl --> dash["审片台与素材库<br/>dashboard.py · library.py"]
 ```
 
 | 技能 | 组成 | 产出物 |
 |---|---|---|
-| [`video-recap`](skills/video-recap/) | 6 支核心原子 CLI（`probe.py`、`frames.py`、`transcribe.py`、`tts.py`、`render.py`、`check.py`）+ 5 支按需配套工具（Remotion/PNG 包装 `packaging.py`、剪映/CapCut 导出 `export_jianying.py`、只读审片台 `dashboard.py`、跨项目素材库 `library.py`、旁白逐句配镜 `plan.py`） | `out/final.mp4`、`timeline.json`、`check.json`、`out/review.html`、`out/jianying_draft/` |
+| [`video-recap`](skills/video-recap/) | 6 支核心原子 CLI（`probe.py`、`frames.py`、`transcribe.py`、`tts.py`、`render.py`、`check.py`）+ 3 支按需配套工具（Remotion/PNG 包装 `packaging.py`、剪映/CapCut 导出 `export_jianying.py`、旁白逐句配镜 `plan.py`） | `out/final.mp4`、`timeline.json`、`check.json`、`out/jianying_draft/` |
 | [`video-reference`](skills/video-reference/) | 1 支纯本地参考拆片 CLI（`analyze_reference.py`）：实测镜头切点、时长分布、响度密度并抽帧拼图 | `reference_metrics.json`、`contact_sheet.jpg`、`REFERENCE_NOTES.md` |
 
 ## 安装
@@ -162,28 +161,21 @@ ClawHub 分发由[显式发布清单](.clawhub/publish.json)管理；历次版�
 # 3. 3:4 满画幅剧集包装（Remotion 动态花字 + 导出剪映草稿）
 把 /path/to/clip.mp4 剪成 3:4 满画幅解说，用 Remotion 加上无底框双层动效花字与转场音效，渲染成片并导出剪映草稿。
 
-# 4. 本地审片与返修
-为当前工作目录生成离线 review.html，或启动本地只读审片台对照镜头、字幕与复核清单。
-
-# 5. 参考成片拆解（video-reference）
+# 4. 参考成片拆解（video-reference）
 帮我拆解 /path/to/reference.mp4 的镜头节奏、原声配比与包装版式，整理成脱敏的 REFERENCE_NOTES.md。
 ```
 
-## 审片台与剪映草稿预览
+## 剪映草稿导出预览
 
-成片渲染之外，支持导出分轨清晰的剪映/CapCut 草稿继续精修，也可在浏览器打开零服务端本地审片台逐句核对：
+成片渲染之外，支持导出分轨清晰的剪映/CapCut 草稿继续精修：
 
 <img alt="导出的剪映多轨草稿：原片、解说、BGM、音效与字幕分轨可编辑" src="docs/jianying-export.jpg" width="100%">
-
-<img alt="审片台成片视图：成片播放与镜头/字幕时间轴同步对照" src="docs/dashboard-film.png" width="100%">
-
-<img alt="审片台素材库视图：跨项目素材、音频试听与包装主题浏览" src="docs/dashboard-templates.png" width="100%">
 
 ## 文档导航
 
 | 类别 | 文档链接 |
 |---|---|
-| **剪辑工艺与技能规范** | [通用剪辑与声画原则](skills/video-recap/references/editorial-craft.md) · [长篇连续解说与 plan.py](skills/video-recap/references/long-form.md) · [长篇写稿与通读改稿](skills/video-recap/references/long-form-script.md) · [竖横屏包装与音效](skills/video-recap/references/packaging-and-sfx.md) · [timeline.json v3 契约](skills/video-recap/references/timeline-schema.md) · [剪映草稿导出](skills/video-recap/references/jianying-export.md) · [审片台与素材库](skills/video-recap/references/material-library.md) · [远程调用披露](skills/video-recap/references/remote-services.md) |
+| **剪辑工艺与技能规范** | [通用剪辑与声画原则](skills/video-recap/references/editorial-craft.md) · [长篇连续解说与 plan.py](skills/video-recap/references/long-form.md) · [长篇写稿与通读改稿](skills/video-recap/references/long-form-script.md) · [竖横屏包装与音效](skills/video-recap/references/packaging-and-sfx.md) · [timeline.json v3 契约](skills/video-recap/references/timeline-schema.md) · [剪映草稿导出](skills/video-recap/references/jianying-export.md) · [远程调用披露](skills/video-recap/references/remote-services.md) |
 | **仓库架构与边界** | [仓库架构说明](docs/architecture.md) · [生产能力边界与验收原则](docs/production-boundaries.md) · [多轨时间线与剪映协议](docs/timeline-and-jianying.md) · [单测体系](tests/README.md) |
 | **案例与写作参考** | [《这一秒过火》归档案例](examples/guohuo-60s/) · [影视解说文案指南](docs/video-recap-script-writing.md) · [AI 视频分析防编造指南](docs/ai-video-analysis-without-invented-plot.md) |
 

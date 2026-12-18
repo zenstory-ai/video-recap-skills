@@ -36,8 +36,6 @@ description: General-purpose AI video editing and narration recap skill for 30�
 
 - `packaging.py`：支持 Remotion 透明动效包装（`remotion-init` / `remotion-render`）与离线 PNG 主题图层（`apply`）及防撞原声音效（`place-sfx`，详见 `references/packaging-and-sfx.md`）。
 - `export_jianying.py`：导出跨机可开的剪映/CapCut 多轨草稿（`references/jianying-export.md`）。
-- `dashboard.py`：生成零服务端 `review.html` 或启动 `127.0.0.1` 只读审片台（`references/material-library.md`）。
-- `library.py`：跨项目素材缓存、资源检索与授权/音色同意审计（`references/material-library.md`）。
 - `plan.py`：旁白逐句配镜与 `qa` 抽检，展开 `recap` 段成镜头（含逐镜 `focus`）、旁白与字幕（`voice` / `build` / `qa` / `script`，见 `references/long-form.md`）。
 
 ## 3. 制作流程与迭代
@@ -50,7 +48,7 @@ description: General-purpose AI video editing and narration recap skill for 30�
 
 ## 4. 远程调用披露与本地模式
 
-核心链路默认**纯本地运行**（`probe.py`、`frames.py`、`render.py`、`check.py`、`plan.py`、`export_jianying.py`、`dashboard.py`、`library.py` 绝不联网），仅显式启用云端引擎时联网（见 `references/remote-services.md`）：
+核心链路默认**纯本地运行**（`probe.py`、`frames.py`、`render.py`、`check.py`、`plan.py`、`export_jianying.py` 绝不联网），仅显式启用云端引擎时联网（见 `references/remote-services.md`）：
 
 - `transcribe.py`：无本地字幕/Whisper 且配 `ASR_API_URL`+`ASR_API_KEY`（或 `--provider api`）时上传音频；传 `srt`/`embedded`/`whisper` 可禁网。
 - `tts.py`：仅用 `fish`/`openai`/`indextts` 时发文本与音色 ID；传 `--engine local` 或省略密钥即纯本地。

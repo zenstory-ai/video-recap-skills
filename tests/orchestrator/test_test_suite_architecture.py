@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # Hard anti-bloat guardrails (raise explicitly with an .agents/notes/ rationale if needed).
 MAX_SCRIPT_MODULE_LINES = 550
-SKILL_TOTAL_PY_LOC_BUDGET = 6200  # 2026-12-18 raised for end-fade, RTL subs, subject-centered cover+focus, subtitle offset check, PROMO/edge QA; see .agents/notes/implemented/feature/2026-12-18-craft-audio-focus-qa.md
+SKILL_TOTAL_PY_LOC_BUDGET = 5600  # 2026-12-18 tightened back after removing dashboard.py & library.py (~839 LOC); see .agents/notes/implemented/simplification/2026-12-18-remove-dashboard-and-asset-library.md
 MAX_PY_FILES_PER_SKILL = 20
 SKILL_MD_CHAR_BUDGET = 4300  # 2026-11-25 raised for the long-form entry points, same note
 REFERENCE_CHAR_BUDGET = 2500
@@ -19,7 +19,7 @@ CORE_MODULES = frozenset({
     "_common", "_audio", "_subtitles",
 })
 CORE_CLI_MODULES = frozenset({"probe", "frames", "transcribe", "tts", "render", "check"})
-COMPANION_MODULES = frozenset({"export_jianying", "dashboard", "packaging", "library", "plan"})
+COMPANION_MODULES = frozenset({"export_jianying", "packaging", "plan"})
 
 PUBLIC_ENTRYPOINTS = (
     "skills/video-recap/scripts/probe.py",
@@ -29,9 +29,7 @@ PUBLIC_ENTRYPOINTS = (
     "skills/video-recap/scripts/render.py",
     "skills/video-recap/scripts/check.py",
     "skills/video-recap/scripts/export_jianying.py",
-    "skills/video-recap/scripts/dashboard.py",
     "skills/video-recap/scripts/packaging.py",
-    "skills/video-recap/scripts/library.py",
     "skills/video-recap/scripts/plan.py",
     "skills/video-reference/scripts/analyze_reference.py",
 )
@@ -293,13 +291,7 @@ def test_no_production_scripts_mechanically_consume_reference_outputs():
         if "__pycache__" in path.parts:
             continue
         text = path.read_text(encoding="utf-8")
-        # Read-only dashboard.py may display REFERENCE_NOTES.md prose to humans.
-        checked = (
-            ("production_reference.json", "reference_metrics.json")
-            if path.name == "dashboard.py"
-            else forbidden
-        )
-        hits = [name for name in checked if name in text]
+        hits = [name for name in forbidden if name in text]
         if hits:
             offenders.append((str(path.relative_to(ROOT)), hits))
     assert not offenders, (

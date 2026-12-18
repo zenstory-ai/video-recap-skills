@@ -36,6 +36,10 @@ All notable changes to this project are documented here.
 - 通读改稿清单补充：长定语开头改成先说人再说事、旁白开头不重复刚听完的原声词组；`plan.py qa` 达标判断补「画面是这个小句那一刻，不是下半句的画面」。
 - `plan.py build` 新增提示：同源原声段重叠（含钩子原声在正文重放）、旁白字数不在 8–40；原声段之间的重叠不再在画面复用里重复报；「画面出了窗口」放宽为离窗口超过 45 秒才提示（同场放宽的候选属正常选择）。
 
+### Removed
+
+- **审片台（`dashboard.py` / `assets/dashboard.html`）与跨项目素材库（`library.py` / `references/material-library.md` / `examples/resource-library/`）**：彻底移除可视化审片看板、本地只读 HTTP 审片服务、跨项目素材库与频道预设管理代码、截图（`docs/dashboard-film.png`、`docs/dashboard-templates.png`）及对应单测，仓库聚焦核心视频解说 Agent Skills 能力（6 支核心原子 CLI + 3 支按需配套工具 `packaging.py` / `export_jianying.py` / `plan.py` + `video-reference`）；同步将运行时 Python 行数预算从 `6,200` 收紧回 `5,600`。
+
 ### Fixed
 
 - `_subtitles.py` 的 `parse_srt` 兼容时间戳与正文间存在空行、省略毫秒以及 WebVTT `NOTE`/`STYLE`/`REGION` 块与 cue 标识。
