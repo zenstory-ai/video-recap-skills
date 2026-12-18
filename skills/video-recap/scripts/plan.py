@@ -15,22 +15,25 @@ from __future__ import annotations
 import argparse
 import math
 import re
-import subprocess
 import sys
-from array import array
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from _common import load_json, parse_fps, resolve_source, run_cmd, save_json, timeline_video_spans
+from _audio import detect_subtitle_offset_hints, pcm_rms_20ms
+from _common import (
+    canvas_cover_aspect, cover_crop_filter, load_json, parse_focus, parse_fps, resolve_source, run_cmd, save_json,
+    timeline_video_spans,
+)
 
 __all__ = ["align_cuts", "build_plan", "clause_durations", "clauses", "main", "orig_parts", "qa_samples", "quiet_point", "script_text", "sync_voice"]
 
 _SPLIT = re.compile(r"[，,；;：:]")
 _SILENCE_START = re.compile(r"silence_start:\s*(-?\d+(?:\.\d+)?)")
 _SILENCE_END = re.compile(r"silence_end:\s*(-?\d+(?:\.\d+)?)")
-_GAP, _KEEP, _HEAD, _TAIL = 1.2, 0.3, 0.1, 0.15
+_GAP, _KEEP, _HEAD, _TAIL, _TURN_TAIL = 1.2, 0.3, 0.14, 0.18, 0.34
 _FAR = 45.0  # same-scene pictures a little outside the window are fine (frames.py --far); further away is likely another event
-_MIN_SPEED = 0.75  # a clause picture may run down to 0.75x speed so short close-ups stay usable
+_MIN_SPEED = 0.90  # gentle tolerance only; avoid mechanical 0.75x slowdown on talking/blinking close-ups unless opted in
+_OPT_IN_SLOW_SPEED = 0.75
 
 
 def _units(text: str) -> int:
@@ -94,11 +97,7 @@ def quiet_point(media: str | Path, t: float, lo: float, hi: float) -> float:
     """The point in [lo, hi] nearest `t` whose 20 ms RMS is within the quietest fifth of that span (else `t`)."""
     if hi - lo < 0.06:
         return t
-    res = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{max(0.0, lo):.3f}", "-t", f"{hi - lo:.3f}", "-i", str(media), "-vn", "-ac", "1",
-                          "-ar", "16000", "-f", "s16le", "-"], capture_output=True, timeout=60)
-    pcm = array("h")
-    pcm.frombytes(res.stdout[:len(res.stdout) // 2 * 2])
-    rms = [math.sqrt(sum(v * v for v in pcm[i * 320:(i + 1) * 320]) / 320) for i in range(len(pcm) // 320)]
+    rms = pcm_rms_20ms(media, lo, hi)
     if len(rms) < 3:
         return t
     thr = sorted(rms)[len(rms) // 5] * 1.2 + 1.0
@@ -154,19 +153,70 @@ def sync_voice(tl: dict[str, Any]) -> int:
     return sum(1 for n in new if "file" not in n)
 
 
-def _shot_pair(sh: Any) -> tuple[float, float] | None:
-    if not isinstance(sh, (list, tuple)) or len(sh) != 2:
+def _parse_shot(sh: Any) -> tuple[float, float, dict[str, Any]] | None:
+    meta = sh if isinstance(sh, dict) else {}
+    pair = (sh.get("range") if "range" in sh else (sh.get("in"), sh.get("out"))) if isinstance(sh, dict) else sh
+    if not isinstance(pair, (list, tuple)) or len(pair) != 2:
         return None
     try:
-        a, b = float(sh[0]), float(sh[1])
+        a, b = float(pair[0]), float(pair[1])
     except (TypeError, ValueError):
         return None
-    return (a, b) if math.isfinite(a) and math.isfinite(b) else None
+    return (a, b, meta) if math.isfinite(a) and math.isfinite(b) else None
 
 
-def _crop(it: dict[str, Any], recap: dict[str, Any]) -> dict[str, Any]:
-    crop = it.get("crop") or recap.get("crop")  # per-item crop (e.g. a promo bar in a few shots) overrides recap.crop
+def _shot_pair(sh: Any) -> tuple[float, float] | None:
+    p = _parse_shot(sh)
+    return (p[0], p[1]) if p is not None else None
+
+
+def _item_span_bounds(it: dict[str, Any]) -> tuple[float, float] | None:
+    win = it.get("window")
+    if isinstance(win, (list, tuple)) and len(win) == 2:
+        return float(win[0]), float(win[1])
+    if it.get("type") == "orig" and it.get("in") is not None and it.get("out") is not None:
+        return float(it["in"]), float(it["out"])
+    pairs = [p for s in (it.get("shots") or ()) if (p := _shot_pair(s))]
+    return (pairs[0][0], pairs[-1][1]) if pairs else None
+
+
+def _tail_pause(it: dict[str, Any], nxt: dict[str, Any] | None) -> float:
+    if it.get("pause") is not None:
+        return max(0.0, float(it["pause"]))
+    if nxt is None or nxt.get("type") != "narr":
+        return _TAIL
+    if it.get("beat") in {"turn", "scene"} or it.get("turn") or (it.get("seg") == "hook" and nxt.get("seg") != "hook") or it.get("source") != nxt.get("source"):
+        return _TURN_TAIL
+    b0, b1 = _item_span_bounds(it), _item_span_bounds(nxt)
+    return _TURN_TAIL if (b0 and b1 and (b1[0] - b0[1] >= 60.0 or b1[0] < b0[1] - 1.0)) else _TAIL
+
+
+def _clause_min_speed(it: dict[str, Any], sh_meta: dict[str, Any]) -> tuple[float, bool]:
+    raw_min = sh_meta.get("min_speed") if "min_speed" in sh_meta else it.get("min_speed")
+    if raw_min is not None:
+        spd = max(0.5, min(1.0, float(raw_min)))
+        return spd, spd < _MIN_SPEED
+    raw_slow = sh_meta["slow"] if "slow" in sh_meta else it.get("slow")
+    return (_OPT_IN_SLOW_SPEED, True) if raw_slow is True else ((1.0, False) if raw_slow is False else (_MIN_SPEED, False))
+
+
+def _crop(it: dict[str, Any], recap: dict[str, Any], sh_meta: dict[str, Any] | None = None) -> dict[str, Any]:
+    crop = (sh_meta or {}).get("crop") or it.get("crop") or recap.get("crop")  # per-shot / per-item crop overrides recap.crop
     return {"crop": crop} if crop else {}
+
+
+def _focus(it: dict[str, Any], recap: dict[str, Any], sh_meta: dict[str, Any] | None = None,
+           idx: int | None = None, *, err_ctx: str = "", errors: list[str] | None = None) -> dict[str, Any]:
+    focuses = it.get("focuses")
+    per_idx = focuses[idx] if isinstance(focuses, (list, tuple)) and idx is not None and idx < len(focuses) else None
+    raw = (sh_meta or {}).get("focus") if (sh_meta or {}).get("focus") is not None else (per_idx if per_idx is not None else (it.get("focus") if it.get("focus") is not None else recap.get("focus")))
+    if raw is None:
+        return {}
+    if (parsed := parse_focus(raw)) is None:
+        if errors is not None:
+            errors.append(f"{err_ctx}: invalid focus {raw!r}; expected [cx, cy] in [0, 1]")
+        return {}
+    return {"focus": [round(parsed[0], 4), round(parsed[1], 4)]}
 
 
 def _overlap(p: dict[str, Any], q: dict[str, Any]) -> float:
@@ -181,7 +231,11 @@ def build_plan(tl: dict[str, Any], base: Path, cuts: dict[str, list[float]]) -> 
     trans = {k: load_json(base / v).get("segments") or [] for k, v in (recap.get("transcripts") or {}).items()}
     order = list((tl.get("sources") or {}).keys())
     video, subs, errors, warnings, frames = [], [], [], [], 0
-    for it in recap.get("items") or []:
+    orig_blocks: dict[str, list[tuple[str, list[dict[str, Any]]]]] = {}
+    items = recap.get("items") or []
+    end_fade_s = float(tl.get("end_fade_s") or 0.0)
+    for idx, it in enumerate(items):
+        nxt_item = items[idx + 1] if idx + 1 < len(items) else None
         iid, src = str(it.get("id")), it.get("source")
         if src not in order:
             errors.append(f"{iid}: source {src!r} is not in sources")
@@ -204,21 +258,26 @@ def build_plan(tl: dict[str, Any], base: Path, cuts: dict[str, list[float]]) -> 
                 errors.append(f"{iid}: {len(parts)} clauses {parts} need {len(parts)} shots, got {len(shots) if isinstance(shots, (list, tuple)) else type(shots).__name__}")
                 continue
             durs = clause_durations(parts, float(n["duration"]), _pauses(wav))
+            tail = _tail_pause(it, nxt_item)
+            if nxt_item is None and end_fade_s > 0 and it.get("pause") is None and (last_pair := _shot_pair(shots[-1])):
+                spare = (last_pair[1] - last_pair[0]) - durs[-1] - (_HEAD if len(parts) == 1 else 0.0)
+                tail = max(tail, min(end_fade_s, spare))
             n["at"] = round(t0 + _HEAD, 4)
             spoken = n["at"]
             for j, (part, sh, d) in enumerate(zip(parts, shots, durs)):
-                pair = _shot_pair(sh)
-                if pair is None:
+                parsed = _parse_shot(sh)
+                if parsed is None:
                     errors.append(f"{iid} clause {j} 「{part}」 has invalid shot {sh!r}; expected [in, out]")
                     continue
-                a, b = pair
-                k = max(1, round((d + (_HEAD if j == 0 else 0) + (_TAIL if j == len(parts) - 1 else 0)) * fps))
+                a, b, sh_meta = parsed
+                min_spd, slow_opt_in = _clause_min_speed(it, sh_meta)
+                k = max(1, round((d + (_HEAD if j == 0 else 0) + (tail if j == len(parts) - 1 else 0)) * fps))
                 need = k / fps
                 if a < 0:
                     errors.append(f"{iid} clause {j} 「{part}」 shot [{a}, {b}] has negative start")
                     continue
-                if b - a < _MIN_SPEED * need - 1e-3:
-                    errors.append(f"{iid} clause {j} 「{part}」 needs {need:.2f}s of picture (at least {_MIN_SPEED * need:.2f}s slowed), shot [{a}, {b}] has {b - a:.2f}s; pick a longer shot")
+                if b - a < min_spd * need - 1e-3:
+                    errors.append(f"{iid} clause {j} 「{part}」 needs {need:.2f}s of picture (at least {min_spd * need:.2f}s at {min_spd:.2f}x), shot [{a}, {b}] has {b - a:.2f}s; pick a longer shot")
                     continue
                 span = min(need, b - a)
                 x = max(0.0, min(max(a, (a + b) / 2 - span / 2), b - span))
@@ -226,9 +285,13 @@ def build_plan(tl: dict[str, Any], base: Path, cuts: dict[str, list[float]]) -> 
                 if cross:
                     errors.append(f"{iid} clause {j} 「{part}」 picture [{x:.2f}, {x + span:.2f}] crosses a source cut at {cross[0]:.2f}; pick a range inside one shot")
                     continue
-                clip = {"id": f"{iid}c{j}", "source": src, "in": round(x, 4), "out": round(x + span, 4), "audio": "mute", **_crop(it, recap)}
+                clip = {"id": f"{iid}c{j}", "source": src, "in": round(x, 4), "out": round(x + span, 4), "audio": "mute",
+                        **_crop(it, recap, sh_meta), **_focus(it, recap, sh_meta, j, err_ctx=f"{iid} clause {j}", errors=errors)}
                 if span < need - 1e-3:  # slowed: timeline length stays `need`
-                    clip["speed"] = round((clip["out"] - clip["in"]) / need, 6)
+                    spd = round((clip["out"] - clip["in"]) / need, 6)
+                    clip["speed"] = spd
+                    if spd < 0.95 and not slow_opt_in:
+                        warnings.append(f"{iid} clause {j}: picture slowed to {spd:.2f}x; verify it is not a talking or blinking close-up")
                 video.append(clip)
                 subs.append({"start": round(spoken, 4), "end": round(spoken + d, 4), "text": part, "style": "narration"})
                 spoken += d
@@ -250,10 +313,12 @@ def build_plan(tl: dict[str, Any], base: Path, cuts: dict[str, list[float]]) -> 
                 continue
             if sum(p["frames"] for p in parts) / fps > 30:
                 warnings.append(f"{iid}: original block runs {sum(p['frames'] for p in parts) / fps:.0f}s after trimming pauses; keep the key exchange")
+            orig_blocks.setdefault(src, []).append((iid, parts))
+            focus_d = _focus(it, recap, err_ctx=iid, errors=errors)
             for p_i, p in enumerate(parts):
                 start = frames / fps
                 video.append({"id": f"{iid}p{p_i}", "source": src, "in": p["in"], "out": p["out"], "audio": "keep",
-                              "keep_windows": [[s["start"], s["end"]] for s in p["segs"] if s.get("text")], **_crop(it, recap)})
+                              "keep_windows": [[s["start"], s["end"]] for s in p["segs"] if s.get("text")], **_crop(it, recap), **focus_d})
                 for s in p["segs"]:
                     s0, s1 = max(s["start"], p["in"]), min(s["end"], p["out"] - 0.05)
                     if s.get("text") and s1 > s0:
@@ -261,7 +326,6 @@ def build_plan(tl: dict[str, Any], base: Path, cuts: dict[str, list[float]]) -> 
                 frames += p["frames"]
         else:
             errors.append(f"{iid}: type must be narr or orig")
-    items = recap.get("items") or []
     cur = None  # soft structure hints: never block, never rewrite
     for i, it in enumerate(items):
         if it.get("type") == "narr" and not 8 <= _units(str(it.get("text") or "")) <= 40:
@@ -299,6 +363,15 @@ def build_plan(tl: dict[str, Any], base: Path, cuts: dict[str, list[float]]) -> 
             if p.get("source") == q.get("source") and min(float(p["out"]), float(q["out"])) - max(float(p["in"]), float(q["in"])) > 0.2:
                 why = " (the hook reuses a body original)" if "hook" in (p.get("seg"), q.get("seg")) else ""
                 warnings.append(f"{p.get('id')} and {q.get('id')} play overlapping original audio{why}")
+    for src_k, blocks in orig_blocks.items():
+        warnings.extend(detect_subtitle_offset_hints(resolve_source(tl, src_k, base), blocks, trans.get(src_k, []), src_k))
+    for i in range(1, len(video)):
+        prev_c, cur_c = video[i - 1], video[i]
+        src_cuts = cuts.get(cur_c["source"]) or ()
+        if prev_c["source"] == cur_c["source"] and src_cuts and 0.0 <= cur_c["in"] - prev_c["out"] <= 10.0:
+            if not any(prev_c["out"] + 0.04 < c < cur_c["in"] - 0.04 for c in src_cuts):
+                if cur_c.get("focus") != prev_c.get("focus") or cur_c.get("crop") != prev_c.get("crop"):
+                    warnings.append(f"{cur_c['id']}: same-shot jump cut after {prev_c['id']} changes focus/crop; align framing to avoid horizontal jump")
     for i, p in enumerate(video):
         for q in video[i + 1:]:
             if p["audio"] == q["audio"] == "keep":  # original vs original is reported per block above
@@ -308,11 +381,39 @@ def build_plan(tl: dict[str, Any], base: Path, cuts: dict[str, list[float]]) -> 
     return {"video": video, "subtitles": subs, "errors": errors, "warnings": warnings, "duration_s": round(frames / fps, 3)}
 
 
+def _qa_vf(clip: dict[str, Any], cover_aspect: float | None, *, box: int = 0) -> str:
+    crop = clip.get("crop")
+    parts = [f"crop={int(crop['w'])}:{int(crop['h'])}:{int(crop['x'])}:{int(crop['y'])}"] if crop else []
+    if cover_aspect is not None:
+        parts.append(cover_crop_filter(cover_aspect, clip.get("focus")))
+    if box > 0:
+        parts.append(f"scale={box}:{box}:force_original_aspect_ratio=decrease,pad={box}:{box}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1")
+    else:
+        parts.append("scale=256:-2")
+    return ",".join(parts)
+
+
+def _edge_qa_sheet(tl: dict[str, Any], base: Path, spans: Sequence[dict[str, Any]], t_start: float, t_end: float,
+                   out_img: Path, cover_aspect: float | None) -> None:
+    if t_end <= t_start or not spans:
+        return
+    ins, fcs = [], []
+    for i in range(6):
+        tl_t = t_start + (t_end - t_start) * (i + 0.5) / 6.0
+        sp = next((s for s in spans if s["timeline_start"] <= tl_t <= s["timeline_end"]), spans[-1])
+        src_t = min(max(0.0, sp["out"] - 0.04), max(0.0, sp["in"] + (tl_t - sp["timeline_start"]) * sp["speed"]))
+        ins.extend(["-ss", f"{src_t:.3f}", "-i", str(resolve_source(tl, sp["source"], base))])
+        fcs.append(f"[{i}:v]{_qa_vf(sp['clip'], cover_aspect, box=256)}[e{i}]")
+    run_cmd(["ffmpeg", "-y", "-v", "error", *ins, "-filter_complex",
+             ";".join([*fcs, "".join(f"[e{i}]" for i in range(6)) + "concat=n=6:v=1:a=0,tile=3x2:padding=2:color=black"]),
+             "-frames:v", "1", str(out_img)], check=True)
+
+
 def qa_samples(tl: dict[str, Any], base: Path, out_dir: Path, n: int = 40) -> list[dict[str, Any]]:
-    """Evenly sample `n` body narration clauses from the built timeline: one row of three frames (head, middle, tail of the
-    source picture) per clause, 10 rows per `sample_<g>.jpg`; `sample.json` maps sheet/row to the clause for the agent to judge."""
+    """Evenly sample `n` body narration clauses from the built timeline plus head/tail 3s sheets (with cover+focus crops)."""
     items = {str(it.get("id")): it for it in (tl.get("recap") or {}).get("items") or []}
-    spans, _ = timeline_video_spans(tl)
+    spans, total_dur = timeline_video_spans(tl)
+    cover_aspect = canvas_cover_aspect(tl)
     pool = [s for s in spans if s["clip"].get("audio") == "mute" and "c" in str(s["id"])
             and items.get(str(s["id"]).rsplit("c", 1)[0], {}).get("seg") != "hook"]
     pick = pool if len(pool) <= n else [pool[int(i * len(pool) / n)] for i in range(n)]
@@ -320,8 +421,7 @@ def qa_samples(tl: dict[str, Any], base: Path, out_dir: Path, n: int = 40) -> li
     meta: list[dict[str, Any]] = []
     for k, sp in enumerate(pick):
         nid, j = str(sp["id"]).rsplit("c", 1)
-        crop = sp["clip"].get("crop")
-        vf = (f"crop={int(crop['w'])}:{int(crop['h'])}:{int(crop['x'])}:{int(crop['y'])}," if crop else "") + "scale=256:-2"
+        vf = _qa_vf(sp["clip"], cover_aspect)
         ins: list[str] = []
         for t in (sp["in"] + 0.1, (sp["in"] + sp["out"]) / 2, sp["out"] - 0.1):
             ins += ["-ss", f"{max(0.0, t):.3f}", "-i", str(resolve_source(tl, sp["source"], base))]
@@ -329,13 +429,20 @@ def qa_samples(tl: dict[str, Any], base: Path, out_dir: Path, n: int = 40) -> li
                  "-frames:v", "1", str(out_dir / f"row_{k:02d}.jpg")], check=True)
         text = str(items.get(nid, {}).get("text") or "")
         parts = clauses(text)
-        meta.append({"k": k, "sheet": f"sample_{k // 10}.jpg", "row": k % 10, "at": round(sp["timeline_start"], 1), "id": sp["id"],
-                     "clause": parts[int(j)] if int(j) < len(parts) else "", "sentence": text})
+        row_meta: dict[str, Any] = {"k": k, "sheet": f"sample_{k // 10}.jpg", "row": k % 10, "at": round(sp["timeline_start"], 1),
+                                    "id": sp["id"], "clause": parts[int(j)] if int(j) < len(parts) else "", "sentence": text}
+        if abs(float(sp.get("speed", 1.0)) - 1.0) > 1e-4:
+            row_meta["speed"] = round(float(sp["speed"]), 3)
+        if sp["clip"].get("focus") is not None:
+            row_meta["focus"] = sp["clip"]["focus"]
+        meta.append(row_meta)
     for g in range(0, len(pick), 10):
         rows = sum((["-i", str(out_dir / f"row_{k:02d}.jpg")] for k in range(g, min(g + 10, len(pick)))), [])
         m = len(rows) // 2
         run_cmd(["ffmpeg", "-y", "-v", "error", *rows, *(["-filter_complex", f"vstack={m}"] if m > 1 else []),
                  "-frames:v", "1", str(out_dir / f"sample_{g // 10}.jpg")], check=True)
+    _edge_qa_sheet(tl, base, spans, 0.0, min(3.0, total_dur), out_dir / "head_3s.jpg", cover_aspect)
+    _edge_qa_sheet(tl, base, spans, max(0.0, total_dur - 3.0), total_dur, out_dir / "tail_3s.jpg", cover_aspect)
     save_json(out_dir / "sample.json", meta)
     return meta
 
@@ -361,11 +468,10 @@ def _match_probe_row(rows: Sequence[dict[str, Any]], want: Path, roots: Sequence
     for root in roots:
         for r in rows:
             raw = str(r.get("path") or "")
-            if not raw:
-                continue
-            p = Path(raw)
-            if (p.resolve() if p.is_absolute() else (root / p).resolve()) == want:
-                return r
+            if raw:
+                p = Path(raw)
+                if (p.resolve() if p.is_absolute() else (root / p).resolve()) == want:
+                    return r
     by_name = [r for r in rows if r.get("path") and Path(str(r["path"])).name == want.name]
     return by_name[0] if len(by_name) == 1 else None
 
@@ -373,25 +479,16 @@ def _match_probe_row(rows: Sequence[dict[str, Any]], want: Path, roots: Sequence
 def _cuts_by_source(tl: dict[str, Any], base: Path, probe: str | None) -> tuple[dict[str, list[float]], list[str], list[str]]:
     if not probe:
         return {}, [], []
-    rows = load_json(probe).get("sources") or []
-    probe_dir = Path(probe).resolve().parent
-    roots = (base, probe_dir, probe_dir.parent, Path.cwd())
-    used = {it.get("source") for it in (tl.get("recap") or {}).get("items") or []}
-    cuts: dict[str, list[float]] = {}
-    errors: list[str] = []
-    warnings: list[str] = []
+    rows, probe_dir = load_json(probe).get("sources") or [], Path(probe).resolve().parent
+    roots, used = (base, probe_dir, probe_dir.parent, Path.cwd()), {it.get("source") for it in (tl.get("recap") or {}).get("items") or []}
+    cuts, errors, warnings = {}, [], []
     for k in tl.get("sources") or {}:
         row = _match_probe_row(rows, resolve_source(tl, k, base).resolve(), roots)
-        if row is None:
-            cuts[k] = []
-            if k in used:
-                warnings.append(f"{k}: no entry in {probe}; cut checks skipped for this source")
-        elif "cuts" not in row or not isinstance(row["cuts"], list):
-            cuts[k] = []
-            if k in used:
-                errors.append(f"{k}: {probe} has no 'cuts'; re-run probe.py --scenes")
-        else:
-            cuts[k] = [float(c) for c in row["cuts"]]
+        cuts[k] = [float(c) for c in row["cuts"]] if row and isinstance(row.get("cuts"), list) else []
+        if k in used and row is None:
+            warnings.append(f"{k}: no entry in {probe}; cut checks skipped for this source")
+        elif k in used and (not isinstance(row.get("cuts"), list)):
+            errors.append(f"{k}: {probe} has no 'cuts'; re-run probe.py --scenes")
     return cuts, errors, warnings
 
 
@@ -416,7 +513,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             sys.stderr.write("timeline.json has no video; run plan.py build first\n")
             return 2
         meta = qa_samples(tl, base, Path(args.out), max(1, args.n))
-        sys.stdout.write(f"{len(meta)} samples -> {args.out}/sample_*.jpg, {args.out}/sample.json\n")
+        sys.stdout.write(f"{len(meta)} samples -> {args.out}/sample_*.jpg, {args.out}/head_3s.jpg, {args.out}/tail_3s.jpg, {args.out}/sample.json\n")
         return 0
     if args.command == "voice":
         todo = sync_voice(tl)

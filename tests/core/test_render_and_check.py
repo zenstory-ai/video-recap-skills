@@ -202,7 +202,7 @@ def test_check_soft_warn_review_hints_vs_hard_fail(tmp_path: Path) -> None:
     assert soft["checks"]["visual_health"]["status"] == "warn"
     assert soft["checks"]["subtitle_and_timing"]["status"] == "warn"
     soft_codes = {h["code"] for h in soft["review_hints"]}
-    assert {"black_span", "subtitle_overlap"}.issubset(soft_codes)
+    assert {"black_span", "dark_head_frames", "dark_tail_frames", "subtitle_overlap"}.issubset(soft_codes)
 
     hard_tl = {**soft_tl, "subtitles": [{"start": 1.2, "end": 0.5, "text": "Broken span"}]}
     hard = check.check_media(black_mp4, timeline=hard_tl)
@@ -436,3 +436,139 @@ def test_render_slowed_clip_keeps_its_timeline_length(synthetic_media: dict[str,
     loud = {**tl, "video": [{**tl["video"][0], "audio": "keep"}]}
     with pytest.raises(ValueError, match="only muted clips can change speed"):
         render.render_timeline(loud, tmp_path / "loud.mp4")
+
+
+@pytest.mark.parametrize("chunk", [48, 1])
+def test_render_end_fade_smooths_outro_without_dimming_or_ducking_last_speech(
+    synthetic_media: dict[str, Path], tmp_path: Path, monkeypatch, chunk: int
+) -> None:
+    """Optional end_fade_s fades video+audio after last speech ends, never cutting/darkening spoken lines."""
+    monkeypatch.setattr(render, "_CHUNK_CLIPS", chunk)
+    tl_full = {
+        "schema_version": 3, "end_fade_s": 0.5,
+        "canvas": {"width": 320, "height": 240, "fps": "25"},
+        "sources": {"v1": str(synthetic_media["v1"]), "narr": str(synthetic_media["narr"]), "bgm": str(synthetic_media["bgm"])},
+        "video": [{"id": "c1", "source": "v1", "in": 0.0, "out": 1.0, "audio": "mute"},
+                  {"id": "c2", "source": "v1", "in": 1.0, "out": 2.0, "audio": "mute"}],
+        "audio": {"narration": [{"id": "n1", "at": 0.1, "file": "narr", "duration": 0.9}],
+                  "bgm": [{"id": "b1", "source": "bgm", "in": 0.0, "at": 0.0, "out": 2.0, "loop": True, "gain": 0.25}]},
+        "subtitles": [{"start": 0.1, "end": 1.0, "text": "مرحبا (2026) بالعالم!"}],
+    }
+    out_full = tmp_path / f"fade_full_{chunk}.mp4"
+    res = render.render_timeline(tl_full, out_full)
+    assert res["end_fade"] == {"start_s": 1.5, "duration_s": 0.5}
+    assert not any("end_fade" in w for w in res["warnings"])
+    chk = check.check_media(out_full, timeline=tl_full)
+    assert chk["ok"] is True
+
+    # Verify frame at 1.96s (end of fade) is nearly black while frame at 0.9s (during speech) is bright.
+    def _luma(ts: float) -> float:
+        p = subprocess.run(
+            ["ffmpeg", "-v", "error", "-ss", f"{ts:.2f}", "-i", str(out_full), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+            capture_output=True, check=True,
+        ).stdout
+        return sum(p) / max(1, len(p))
+
+    assert _luma(0.9) > 30.0
+    assert _luma(1.96) < 20.0
+
+    # When speech ends at 1.35s in a 1.5s video, end_fade=0.5 clamps to [1.35, 1.50] so last speech stays untouched.
+    if chunk == 48:
+        tl_tight = {
+            **tl_full,
+            "video": [{"id": "c1", "source": "v1", "in": 0.0, "out": 1.5, "audio": "mute"}],
+            "audio": {"narration": [{"id": "n1", "at": 0.45, "file": "narr", "duration": 0.9}]},
+            "subtitles": [{"start": 0.45, "end": 1.35, "text": "Tight end"}],
+        }
+        res_t = render.render_timeline(tl_tight, tmp_path / "fade_tight.mp4")
+        assert res_t["end_fade"]["start_s"] == 1.35 and res_t["end_fade"]["duration_s"] == pytest.approx(0.17, abs=0.02)
+        assert any("end_fade clamped" in w for w in res_t["warnings"])
+
+
+def test_render_bgm_stays_flat_without_explicit_bgm_under_narration(
+    synthetic_media: dict[str, Path], tmp_path: Path, monkeypatch
+) -> None:
+    captured_fc: list[str] = []
+    orig_fsa = render.filter_script_args
+
+    def spy_fsa(flag: str, expr: str, work_dir: Path, threshold: int = 4096):
+        captured_fc.append(expr)
+        return orig_fsa(flag, expr, work_dir, threshold)
+
+    monkeypatch.setattr(render, "filter_script_args", spy_fsa)
+    tl = {
+        "schema_version": 3, "canvas": {"width": 320, "height": 240, "fps": "25"},
+        "sources": {"v1": str(synthetic_media["v1"]), "narr": str(synthetic_media["narr"]), "bgm": str(synthetic_media["bgm"])},
+        "video": [{"id": "c1", "source": "v1", "in": 0.0, "out": 2.0, "audio": "mute"}],
+        "audio": {"narration": [{"id": "n1", "at": 0.2, "file": "narr", "duration": 0.8}],
+                  "bgm": [{"id": "b1", "source": "bgm", "in": 0.0, "at": 0.0, "out": 2.0, "loop": True, "gain": 0.25}]},
+    }
+    render.render_timeline(tl, tmp_path / "flat_bgm.mp4", preview=True)
+    assert any("volume=0.2500" in fc and "eval=frame" not in fc for fc in captured_fc)
+
+
+@pytest.mark.usefixtures("synthetic_media")
+def test_render_cover_focus_centers_subject_pixel_instead_of_edge_travel(tmp_path: Path) -> None:
+    """With focus=[0.25, 0.5] on 16:9 -> 9:16 cover, a marker at x=0.25*W lands near output horizontal center (0.5*ow)."""
+    src = tmp_path / "wide_marker.mp4"
+    # Black 640x360 frame with a bright white vertical bar centered at x = 160 (= 0.25 * 640).
+    subprocess.run([
+        "ffmpeg", "-y", "-v", "error", "-f", "lavfi",
+        "-i", "color=c=black:size=640x360:rate=25:duration=0.4,drawbox=x=150:y=140:w=20:h=80:color=white:t=fill",
+        "-pix_fmt", "yuv420p", str(src),
+    ], check=True)
+    tl = {
+        "schema_version": 3,
+        "canvas": {"width": 360, "height": 640, "fps": "25", "viewport": {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0, "fit": "cover"}},
+        "sources": {"v1": str(src)},
+        "video": [{"id": "c1", "source": "v1", "in": 0.0, "out": 0.4, "focus": [0.25, 0.5], "audio": "mute"}],
+    }
+    out = tmp_path / "portrait_focus.mp4"
+    render.render_timeline(tl, out)
+    frame = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(out), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+        capture_output=True, check=True,
+    ).stdout
+    w, h = 360, 640
+    row_mid = frame[(h // 2) * w : (h // 2 + 1) * w]
+    bright_xs = [x for x, v in enumerate(row_mid) if v > 180]
+    assert bright_xs, "expected white subject marker inside cropped frame"
+    center_x = sum(bright_xs) / len(bright_xs)
+    assert abs(center_x - w / 2) <= 15, f"expected marker centered near {w / 2}, got {center_x}"
+
+
+def test_check_promo_alignment_inspect_dir_and_framing_hints(synthetic_media: dict[str, Path], tmp_path: Path) -> None:
+    tl_path = tmp_path / "timeline.json"
+    promo_path = tmp_path / "PROMO.md"
+    promo_path.write_text(
+        "# 宣发\n- 画幅：3:4 与 9:16 适配\n- 金句：「这句台词在成片里已经删掉了」\n- 匹配：「Opening hook」\n- 封面帧：00:00 / 05:30\n",
+        encoding="utf-8",
+    )
+    tl = {
+        "schema_version": 3,
+        "canvas": {"width": 360, "height": 640, "fps": "25", "viewport": {"fit": "cover"}},
+        "sources": {"v1": str(synthetic_media["v1"]), "narr": str(synthetic_media["narr"])},
+        "video": [
+            {"id": "c1", "source": "v1", "in": 0.0, "out": 0.8, "audio": "mute"},
+            {"id": "c2", "source": "v1", "in": 1.2, "out": 2.0, "focus": [0.3, 0.4], "audio": "mute"},
+        ],
+        "audio": {"narration": [{"id": "n1", "at": 0.1, "file": "narr", "duration": 0.9, "text": "Opening hook"}]},
+        "subtitles": [{"start": 0.1, "end": 1.0, "text": "Opening hook"}],
+    }
+    tl_path.write_text(json.dumps(tl), encoding="utf-8")
+    out_mp4 = tmp_path / "out.mp4"
+    render.render_timeline(tl, out_mp4, preview=True)
+
+    insp = tmp_path / "inspect"
+    report = check.check_media(out_mp4, timeline=tl, timeline_path=tl_path, inspect_dir=insp)
+    assert report["ok"] is True
+    assert report["telemetry"]["promo_checked"] is True
+    codes = {h["code"] for h in report["review_hints"]}
+    assert "promo_quote_mismatch" in codes
+    assert "promo_timestamp_out_of_range" in codes
+    assert "unfocused_portrait_cover" in codes
+    assert "same_source_framing_jump" in codes
+    # 3:4 / 9:16 ratios and matching quote must not trigger false mismatches
+    assert not any(h.get("quote") == "Opening hook" for h in report["review_hints"])
+    assert not any(h.get("timestamp") in {"3:4", "9:16"} for h in report["review_hints"])
+    assert (insp / "head_3s.jpg").is_file() and (insp / "tail_3s.jpg").is_file() and (insp / "narr_frames.jpg").is_file()

@@ -73,6 +73,17 @@ def test_audio_ducking_keyframes_and_rms_norm(tmp_path: Path) -> None:
     assert any(p["t"] == 1.0 and p["gain"] == 0.2 for p in kfs["original"])
     assert any(p["t"] == 1.0 and p["gain"] == 0.1 for p in kfs["bgm"])
 
+    # Default (no bgm_under_narration) and >= gain keep BGM at a constant bed level (no pumping).
+    tl_flat = {
+        "sources": {"s1": "s1.mp4"},
+        "video": [{"source": "s1", "in": 0.0, "out": 6.0}],
+        "audio": {"narration": [{"id": "n1", "at": 1.0, "duration": 2.0}], "bgm": [{"source": "b1", "gain": 0.25}]},
+        "mix": {"duck": {"under_narration": 0.2, "fade_s": 0.25}},
+    }
+    assert _audio.ducking_keyframes(tl_flat)["bgm"] == []
+    assert _audio.bgm_duck_level({"bgm_under_narration": 0.25}, 0.25) is None
+    assert _audio.bgm_duck_level({"bgm_under_narration": 0.12}, 0.25) == 0.12
+
     src_wav = write_sine_wav(tmp_path / "quiet.wav", duration_s=0.5, amplitude=0.05)
     dst_wav = tmp_path / "norm.wav"
     meta = _audio.normalize_wav_rms(src_wav, dst_wav, target_rms_dbfs=-20.0, peak_limit=0.98)
@@ -124,6 +135,53 @@ def test_subtitles_srt_and_ass_generation(tmp_path: Path) -> None:
     vtt_cues = _subtitles.parse_srt(vtt_p)
     assert len(vtt_cues) == 1
     assert vtt_cues[0] == {"start": 1.25, "end": 3.5, "text": "Hour-omitted VTT cue"}
+
+    spaced_srt = tmp_path / "spaced.srt"
+    spaced_srt.write_text(
+        "00:00:04,000 --> 00:00:06\n\nIntro line\n\n\n1\n\n00:00:10,500 --> 00:00:12,000\n\nLine 1\n\nLine 2\n",
+        encoding="utf-8",
+    )
+    spaced_cues = _subtitles.parse_srt(spaced_srt)
+    assert spaced_cues == [
+        {"start": 4.0, "end": 6.0, "text": "Intro line"},
+        {"start": 10.5, "end": 12.0, "text": "Line 1\nLine 2"},
+    ]
+
+    vtt_notes = tmp_path / "notes.vtt"
+    vtt_notes.write_text(
+        "WEBVTT\n\nintro-1\n00:00:01.000 --> 00:00:02.000\nHello\n\nNOTE ignored\n\noutro-2\n00:00:03.000 --> 00:00:04.000\nWorld\n",
+        encoding="utf-8",
+    )
+    assert _subtitles.parse_srt(vtt_notes) == [
+        {"start": 1.0, "end": 2.0, "text": "Hello"},
+        {"start": 3.0, "end": 4.0, "text": "World"},
+    ]
+
+
+def test_subtitles_rtl_encoding_and_word_wrapping(tmp_path: Path) -> None:
+    ar_cues = [{"start": 0.2, "end": 2.4, "text": "مرحبا (2026) بالعالم، هذه تجربة طويلة للترجمة العربية!", "style": "dialogue"}]
+    ass_auto = _subtitles.write_ass(
+        ar_cues, {"width": 1080, "height": 1920}, tmp_path / "ar_auto.ass",
+        style={"glow": 1.0, "max_chars": 16},
+    )
+    txt = ass_auto.read_text(encoding="utf-8")
+    style_lines = [ln for ln in txt.splitlines() if ln.startswith("Style: ")]
+    assert len(style_lines) == 3
+    assert all(ln.endswith(",-1") for ln in style_lines)
+    # Wrapping keeps Arabic words intact rather than slicing inside a word.
+    wrapped = _subtitles.wrap_subtitle_text("هذه تجربة طويلة للترجمة العربية", max_chars=12)
+    for line in wrapped.splitlines():
+        assert all(w in line.split() for w in line.split())
+    assert "للترجمة" in wrapped and "العربية" in wrapped
+
+    # Explicit language="ar" or rtl=True also sets Encoding=-1; explicit encoding overrides.
+    ass_lang = _subtitles.write_ass([{"start": 0.0, "end": 1.0, "text": "Test"}], {"width": 1280, "height": 720},
+                                     tmp_path / "lang.ass", style={"language": "ar-SA", "rtl": True})
+    assert ",1\n" not in ass_lang.read_text(encoding="utf-8")
+    assert "\u200F" in ass_lang.read_text(encoding="utf-8")
+    ass_ltr = _subtitles.write_ass([{"start": 0.0, "end": 1.0, "text": "Test"}], {"width": 1280, "height": 720},
+                                    tmp_path / "ltr.ass")
+    assert all(ln.endswith(",1") for ln in ass_ltr.read_text(encoding="utf-8").splitlines() if ln.startswith("Style: "))
 
 
 def test_ducking_filters_split_long_timelines_and_keep_the_same_curve(has_ffmpeg: bool) -> None:

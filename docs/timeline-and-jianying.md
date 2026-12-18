@@ -9,8 +9,10 @@ All top-level fields except `schema_version`, `canvas`, `sources`, and `video` a
 ```json
 {
   "schema_version": 3,
+  "end_fade_s": 0.6,
   "meta": {
     "title": "Demo Edit",
+    "language": "zh",
     "voice": {"engine": "fish", "voice_id": "voice-id", "consent": "licensed"}
   },
   "canvas": {
@@ -61,16 +63,16 @@ All top-level fields except `schema_version`, `canvas`, `sources`, and `video` a
   },
   "mix": {
     "target_lufs": -14.0, "true_peak_dbtp": -1.5,
-    "duck": {"under_narration": 0.18, "bgm_under_narration": 0.12, "fade_s": 0.25, "bridge_s": 0.5}
+    "duck": {"under_narration": 0.18, "fade_s": 0.25, "bridge_s": 0.5}
   }
 }
 ```
 
-- **`video[]`** — sequential source clips (`in` / `out` and `keep_windows` in source seconds). `video[].crop` uses source pixels; `canvas.viewport`, `overlays[].rect`, `video[].focus`, and `subtitle_style.safe_y` use normalized `[0.0, 1.0]` top-left canvas coordinates. `export_jianying.py` converts only `overlays[].rect` to JianYing's center-origin Y-up coordinates and uses `safe_y` for the subtitle track's vertical position; `crop`, `focus`, and `viewport` are not converted (base clips fill the canvas unframed in the draft). There are no `flash_guard` or `voice_over_bgm_db` fields: `check.py` flags clips shorter than 0.1 s as a `flash_sliver` review hint, and `plan.py` aligns original-dialogue edges to nearby source cuts so no stray frames of the neighbouring shot slip in.
+- **`video[]`** — sequential source clips (`in` / `out` and `keep_windows` in source seconds). `video[].crop` uses source pixels; `canvas.viewport`, `overlays[].rect`, and `subtitle_style.safe_y` use normalized `[0.0, 1.0]` top-left canvas coordinates, while `video[].focus` `[cx, cy]` is the subject's normalized position inside the source (or post-`crop`) frame that `fit="cover"` centers (clamped to avoid black bars). `export_jianying.py` converts only `overlays[].rect` to JianYing's center-origin Y-up coordinates and uses `safe_y` for the subtitle track's vertical position; `crop`, `focus`, and `viewport` are not converted (base clips fill the canvas unframed in the draft). There are no `flash_guard` or `voice_over_bgm_db` fields: `check.py` flags clips shorter than 0.1 s as a `flash_sliver` review hint, and `plan.py` aligns original-dialogue edges to nearby source cuts so no stray frames of the neighbouring shot slip in.
 - **`audio.narration[]`** — synthesized TTS clips with measured `duration` (no speed-warping). Optional `spoken_text` feeds TTS while clean `text` feeds subtitles.
-- **`audio.bgm[]` & `audio.sfx[]`** — optional looped BGM and real-audio SFX tracks. `render.py` builds ffmpeg `volume=` filters with `_audio.py::ducking_filters` and `export_jianying.py` emits volume keyframes with `_audio.py::ducking_keyframes`; both derive from the same coalesced narration windows, so the curve is identical.
+- **`audio.bgm[]` & `audio.sfx[]`** — optional looped BGM and real-audio SFX tracks. BGM keeps a constant bed `gain` by default (only ducks if `mix.duck.bgm_under_narration` is explicitly set below `gain`). `render.py` builds ffmpeg `volume=` filters with `_audio.py::ducking_filters` and `export_jianying.py` emits volume keyframes with `_audio.py::ducking_keyframes`; both derive from the same coalesced narration windows, so the curve is identical.
 - **`overlays[]`** — static RGBA PNG plates (from `packaging.py apply`) or transparent animated video overlays (`.mov` ProRes 4444 / `.webm` VP9 from `packaging.py remotion-render`). `motion` is `none` or `slide_up`; there is no zoom/pan.
-- **`subtitles[]` & `subtitle_style`** — display-ready narration and original-dialogue subtitles with semantic balanced wrapping and `strip_trailing_punct` (default `true`). `font_file` makes `render.py` pass its directory to libass as `fontsdir`; `font_name` must match that file's font family name.
+- **`subtitles[]` & `subtitle_style`** — display-ready narration and original-dialogue subtitles with semantic balanced wrapping and `strip_trailing_punct` (default `true`). `font_file` makes `render.py` pass its directory to libass as `fontsdir`; `font_name` must match that file's font family name. RTL scripts (such as Arabic) are detected automatically (or configured via `rtl`, `language`, or `encoding`) to emit ASS `Encoding=-1`. Optional top-level `end_fade_s` applies smooth outro A/V fade-out after the final spoken line without dimming or ducking speech.
 
 ## Standalone 剪映 / JianYing export (`export_jianying.py`)
 

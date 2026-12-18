@@ -13,24 +13,12 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from _audio import (
-    CODEC_PEAK_HEADROOM_DB,
-    build_loudnorm_filter,
-    correct_aac_true_peak,
-    default_bridge,
-    ducking_filters,
-    measure_loudness,
+    CODEC_PEAK_HEADROOM_DB, bgm_duck_level, build_loudnorm_filter, correct_aac_true_peak,
+    default_bridge, ducking_filters, measure_loudness,
 )
 from _common import (
-    color_tag_args,
-    filter_script_args,
-    frame_count,
-    has_tool,
-    load_json,
-    parse_fps,
-    probe_media,
-    resolve_source,
-    run_cmd,
-    timeline_video_spans,
+    color_tag_args, filter_script_args, fit_scale_filter, frame_count, has_tool, load_json,
+    parse_fps, probe_media, resolve_source, run_cmd, timeline_video_spans,
 )
 from _subtitles import write_ass, write_srt
 
@@ -122,14 +110,6 @@ def validate_timeline_physical(timeline: dict[str, Any], *, base_dir: Path | Non
     return {"spans": spans, "duration_s": total_dur, "source_info": source_info, "narration": narrs, "warnings": warnings}
 
 
-def _fit_scale_filter(tw: int, th: int, fit: str, focus: Any) -> str:
-    if str(fit or "contain") == "cover":
-        fx, fy = (float(focus[0]), float(focus[1])) if isinstance(focus, (list, tuple)) and len(focus) == 2 else (0.5, 0.5)
-        fx, fy = max(0.0, min(1.0, fx)), max(0.0, min(1.0, fy))
-        return f"scale={tw}:{th}:force_original_aspect_ratio=increase,crop={tw}:{th}:(iw-ow)*{fx:.3f}:(ih-oh)*{fy:.3f},setsar=1"
-    return f"scale={tw}:{th}:force_original_aspect_ratio=decrease,pad={tw}:{th}:(ow-iw)/2:(oh-ih)/2,setsar=1"
-
-
 def _clip_vfilter(label_in: str, label_out: str, span: dict[str, Any], sinfo: dict[str, Any],
                   cw: int, ch: int, fps_str: str, n_frames: int, backdrop: dict[str, Any],
                   viewport: dict[str, Any] | None) -> str:
@@ -150,7 +130,7 @@ def _clip_vfilter(label_in: str, label_out: str, span: dict[str, Any], sinfo: di
         tag = label_out.strip("[]")
         vx, vy = int(round(float(viewport.get("x", 0.0)) * cw)), int(round(float(viewport.get("y", 0.0)) * ch))
         vw, vh = _even(float(viewport.get("w", 1.0)) * cw), _even(float(viewport.get("h", 1.0)) * ch)
-        fg = f"{crop_f}{_fit_scale_filter(vw, vh, fit_mode, focus)},{cf}"
+        fg = f"{crop_f}{fit_scale_filter(vw, vh, fit_mode, focus)},{cf}"
         if bkind == "blur":
             sigma = float(backdrop.get("blur_sigma", 20))
             return (
@@ -166,7 +146,7 @@ def _clip_vfilter(label_in: str, label_out: str, span: dict[str, Any], sinfo: di
             f"{label_in}{core},{fg}[{tag}_fg];"
             f"[{tag}_bg][{tag}_fg]overlay={vx}:{vy}:shortest=1,{_BT709_SETPARAMS}{label_out}"
         )
-    return f"{label_in}{core},{crop_f}{_fit_scale_filter(cw, ch, fit_mode, focus)},{cf},{_BT709_SETPARAMS}{label_out}"
+    return f"{label_in}{core},{crop_f}{fit_scale_filter(cw, ch, fit_mode, focus)},{cf},{_BT709_SETPARAMS}{label_out}"
 
 
 def _overlay_filters(cur_v: str, overlays: Sequence[dict[str, Any]], tl: dict[str, Any], base_dir: Path | None,
@@ -287,8 +267,9 @@ def _build_audio_graph(tl: dict[str, Any], base_dir: Path | None, spans: Sequenc
         if b_at > 0:
             ms = int(round(b_at * 1000))
             ch.append(f"adelay={ms}|{ms}")
-        if narrs:
-            bw = [(n["at"], n["end"], min(b_gain, float(duck.get("bgm_under_narration", 0.12)))) for n in narrs]
+        bgm_under = bgm_duck_level(duck, b_gain)
+        if narrs and bgm_under is not None:
+            bw = [(n["at"], n["end"], bgm_under) for n in narrs]
             ch.extend(ducking_filters(bw, b_gain, fade_s, bridge_s))
         else:
             ch.append(f"volume={b_gain:.4f}")
@@ -319,6 +300,27 @@ def _build_audio_graph(tl: dict[str, Any], base_dir: Path | None, spans: Sequenc
 
 _NO_META = ("-map_metadata", "-1", "-map_chapters", "-1")  # deliverables never inherit a source's title/comment/URL/chapters
 _CHUNK_CLIPS = 48  # longer timelines render in seeked batches: one graph over whole sources buffers every frame between clips
+
+
+def _end_fade_window(
+    spans: Sequence[dict[str, Any]], narrs: Sequence[dict[str, Any]], subtitles: Sequence[dict[str, Any]], total_dur: float, req_fade_s: float
+) -> tuple[tuple[float, float] | None, str | None]:
+    if req_fade_s <= 0 or total_dur <= 0:
+        return None, None
+    voice_ends = [float(n["end"]) for n in narrs]
+    voice_ends.extend(
+        sp["timeline_start"] + (min(sp["out"], float(kw[1])) - sp["in"]) / sp["speed"]
+        for sp in spans for kw in (sp["clip"].get("keep_windows") or ())
+        if min(sp["out"], float(kw[1])) > max(sp["in"], float(kw[0]))
+    )
+    voice_ends.extend(float(s["end"]) for s in subtitles if str(s.get("text") or "").strip())
+    last_voice = max(voice_ends, default=0.0)
+    safe_start = max(0.0, total_dur - req_fade_s, last_voice)
+    fade_dur = total_dur - safe_start
+    if fade_dur < 0.05:
+        return None, f"end_fade {req_fade_s:.2f}s skipped: last speech ends at {last_voice:.2f}s (video {total_dur:.2f}s)"
+    warn = f"end_fade clamped from {req_fade_s:.2f}s to {fade_dur:.2f}s after last speech ({last_voice:.2f}s)" if fade_dur < req_fade_s - 0.02 else None
+    return (round(safe_start, 4), round(fade_dur, 4)), warn
 
 
 def _render_chunked(timeline: dict[str, Any], out: Path, spans: Sequence[dict[str, Any]], source_info: dict[str, dict[str, Any]],
@@ -359,9 +361,13 @@ def _render_chunked(timeline: dict[str, Any], out: Path, spans: Sequence[dict[st
     cat = tmp / "chunks.mkv"
     run_cmd(["ffmpeg", "-y", "-hide_banner", "-f", "concat", "-safe", "0", "-i", str(tmp / "chunks.txt"), "-c", "copy", str(cat)], check=True)
     total = spans[-1]["timeline_end"]
+    kws = [[round(sp["timeline_start"] + (max(sp["in"], float(kw[0])) - sp["in"]) / sp["speed"], 4),
+            round(sp["timeline_start"] + (min(sp["out"], float(kw[1])) - sp["in"]) / sp["speed"], 4)]
+           for sp in spans for kw in (sp["clip"].get("keep_windows") or ()) if min(sp["out"], float(kw[1])) > max(sp["in"], float(kw[0]))]
     flat = {**timeline, "sources": {**(timeline.get("sources") or {}), "__chunks": str(cat)},
             "canvas": {**{k: v for k, v in canvas.items() if k not in {"backdrop", "viewport"}}, "fps": fps_str},
-            "video": [{"id": "chunks", "source": "__chunks", "in": 0.0, "out": total, "audio": "keep" if any_orig_audio else "mute"}]}
+            "video": [{"id": "chunks", "source": "__chunks", "in": 0.0, "out": total, "audio": "keep" if any_orig_audio else "mute",
+                       **({"keep_windows": kws} if kws else {})}]}
     res = render_timeline(flat, out, base_dir=base_dir, work_dir=tmp, **kw)
     res["warnings"] = list(dict.fromkeys([*warnings, *(res.get("warnings") or ())]))
     return res
@@ -378,12 +384,17 @@ def render_timeline(
     work_dir: Path | None = None,
     out_srt: str | Path | None = None,
     strict: bool = False,
+    end_fade_s: float | None = None,
 ) -> dict[str, Any]:
     """Compile canonical `timeline.json` v3 into an MP4 (or WAV for `audio_only`)."""
     if not has_tool("ffmpeg"):
         raise RuntimeError("ffmpeg not found on PATH")
     pre = validate_timeline_physical(timeline, base_dir=base_dir, strict=strict)
     spans, total_dur, source_info, narrs = pre["spans"], pre["duration_s"], pre["source_info"], pre["narration"]
+    req_fade = float(end_fade_s if end_fade_s is not None else (timeline.get("end_fade_s") or 0.0))
+    fade_win, fade_warn = _end_fade_window(spans, narrs, timeline.get("subtitles") or (), total_dur, req_fade)
+    if fade_warn and fade_warn not in pre["warnings"]:
+        pre["warnings"].append(fade_warn)
 
     canvas = dict(timeline.get("canvas") or {})
     first = source_info[str(resolve_source(timeline, spans[0]["source"], base_dir))]
@@ -401,7 +412,8 @@ def render_timeline(
         tmp.mkdir(parents=True, exist_ok=True)
         if len(spans) > _CHUNK_CLIPS and not audio_only:
             return _render_chunked(timeline, out, spans, source_info, base_dir, canvas, (cw, ch), fps_frac, tmp,
-                                   warnings=pre["warnings"], preview=preview, time_range=time_range, out_srt=out_srt, strict=strict)
+                                   warnings=pre["warnings"], preview=preview, time_range=time_range, out_srt=out_srt,
+                                   strict=strict, end_fade_s=end_fade_s)
 
         inputs: list[str] = []
         src_to_idx: dict[str, int] = {}
@@ -427,7 +439,9 @@ def render_timeline(
             cur_v = _overlay_filters(cur_v, timeline.get("overlays") or (), timeline, base_dir, cw, ch, inputs, v_parts)
             subs = timeline.get("subtitles") or []
             if subs:
-                st = timeline.get("subtitle_style") or {}
+                st = dict(timeline.get("subtitle_style") or {})
+                if "language" not in st and "lang" not in st and (timeline.get("meta") or {}).get("language"):
+                    st["language"] = timeline["meta"]["language"]
                 ass_p = write_ass(subs, {"width": cw, "height": ch}, tmp / "subtitles.ass", style=st, safe_y=st.get("safe_y"))
                 if out_srt:
                     write_srt(subs, out_srt, strip_trailing_punct=bool(st.get("strip_trailing_punct", True)))
@@ -435,6 +449,9 @@ def render_timeline(
                 fdir = f":fontsdir='{_esc_path(resolve_source(timeline, str(ff), base_dir).parent)}'" if ff else ""
                 v_parts.append(f"{cur_v}ass='{_esc_path(ass_p)}'{fdir}[vsub]")
                 cur_v = "[vsub]"
+            if fade_win is not None:
+                v_parts.append(f"{cur_v}fade=t=out:st={fade_win[0]:.4f}:d={fade_win[1]:.4f}[vfad]")
+                cur_v = "[vfad]"
 
         a_parts, has_audio = _build_audio_graph(timeline, base_dir, spans, source_info, src_to_idx, narrs, total_dur, inputs)
         mix_cfg = timeline.get("mix") or {}
@@ -443,7 +460,8 @@ def render_timeline(
         measured = measure_loudness(inputs=inputs, filter_complex=";".join(a_parts), audio_map="[amix_raw]",
                                     work_dir=tmp, target_lufs=t_lufs, true_peak=init_tp) if (has_audio and not preview) else None
         ln_f, ln_plan = build_loudnorm_filter(measured, target_lufs=t_lufs, true_peak=init_tp if not preview else t_tp)
-        full_fc = ";".join([*v_parts, *a_parts, f"[amix_raw]{ln_f}[aout]" if has_audio else "[amix_raw]anull[aout]"])
+        end_af = f",afade=t=out:st={fade_win[0]:.4f}:d={fade_win[1]:.4f}" if fade_win is not None else ""
+        full_fc = ";".join([*v_parts, *a_parts, f"[amix_raw]{ln_f}{end_af}[aout]" if has_audio else "[amix_raw]anull[aout]"])
         f_args, f_script = filter_script_args("filter_complex", full_fc, tmp)
         range_args = ["-ss", f"{max(0.0, time_range[0]):.4f}", "-t", f"{max(0.05, time_range[1] - time_range[0]):.4f}"] if time_range else []
 
@@ -467,7 +485,7 @@ def render_timeline(
         if has_audio and not preview and time_range is None:
             def _reencode_audio(new_tp: float) -> None:
                 new_ln, _ = build_loudnorm_filter(measured, target_lufs=t_lufs, true_peak=new_tp)
-                re_args, re_script = filter_script_args("filter_complex", ";".join([*a_parts, f"[amix_raw]{new_ln}[aout]"]), tmp)
+                re_args, re_script = filter_script_args("filter_complex", ";".join([*a_parts, f"[amix_raw]{new_ln}{end_af}[aout]"]), tmp)
                 vid_idx = inputs.count("-i")
                 cand = out.with_name(f".{out.stem}.reenc{out.suffix}")
                 try:
@@ -484,7 +502,7 @@ def render_timeline(
                         re_script.unlink(missing_ok=True)
             aac_report = correct_aac_true_peak(out, _reencode_audio, target_tp=t_tp, initial_target=init_tp)
 
-    return {"output": str(out), "canvas": {"width": cw, "height": ch, "fps": fps_str}, "duration_s": total_dur, "preview": preview, "loudness_plan": ln_plan, "aac_true_peak": aac_report, "warnings": pre["warnings"]}
+    return {"output": str(out), "canvas": {"width": cw, "height": ch, "fps": fps_str}, "duration_s": total_dur, "preview": preview, "loudness_plan": ln_plan, "aac_true_peak": aac_report, "end_fade": {"start_s": fade_win[0], "duration_s": fade_win[1]} if fade_win else None, "warnings": pre["warnings"]}
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -497,6 +515,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--work-dir", help="Optional scratch directory for temp files.")
     parser.add_argument("--out-srt", help="Optional path to also export subtitles.srt.")
     parser.add_argument("--strict", action="store_true", help="Fail on soft timing warnings (narration/keep_window overlaps).")
+    parser.add_argument("--end-fade", type=float, default=None, help="Optional outro A/V fade-out seconds (never dims/ducks last speech).")
     args = parser.parse_args(argv)
 
     tl_path = Path(args.timeline).resolve()
@@ -505,6 +524,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         load_json(tl_path), args.out, base_dir=tl_path.parent, preview=args.preview,
         audio_only=args.audio_only, time_range=tr,
         work_dir=Path(args.work_dir) if args.work_dir else None, out_srt=args.out_srt, strict=args.strict,
+        end_fade_s=args.end_fade,
     )
     sys.stdout.write(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     return 0
