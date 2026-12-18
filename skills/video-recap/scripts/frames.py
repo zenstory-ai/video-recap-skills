@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Sequence
 
-from _common import has_tool, parse_fps, probe_media, run_cmd, save_json
+from _common import cover_crop_filter, has_tool, parse_focus, parse_fps, probe_media, run_cmd, save_json
 
 __all__ = ["build_contact_sheet", "build_shot_sheet", "extract_frames", "load_notes", "main", "shot_pieces"]
 
@@ -77,6 +77,31 @@ def _parse_crop(raw: str | None) -> tuple[int, int, int, int] | None:
     return parts[0], parts[1], parts[2], parts[3]
 
 
+def _parse_aspect(raw: str | None) -> float | None:
+    if not raw:
+        return None
+    sep = ":" if ":" in raw else ("x" if "x" in raw.lower() else "")
+    if sep:
+        a_s, _, b_s = raw.lower().partition(sep)
+        a, b = float(a_s.strip()), float(b_s.strip())
+        if a > 0 and b > 0:
+            return a / b
+    val = float(raw)
+    if val <= 0:
+        raise ValueError(f"Invalid --aspect '{raw}'; expected W:H or positive ratio")
+    return val
+
+
+def _parse_focus_arg(raw: str | None) -> tuple[float, float] | None:
+    if not raw:
+        return None
+    parts = [float(p.strip()) for p in raw.split(",")]
+    parsed = parse_focus(parts)
+    if parsed is None:
+        raise ValueError(f"Invalid --focus '{raw}'; expected cx,cy in [0,1]")
+    return parsed
+
+
 def _extract_single_frame(
     video: Path,
     t_s: float,
@@ -84,6 +109,8 @@ def _extract_single_frame(
     *,
     width: int | None = None,
     crop: tuple[int, int, int, int] | None = None,
+    aspect: float | None = None,
+    focus: tuple[float, float] | None = None,
     label: str | None = None,
     font_path: str | None = None,
 ) -> bool:
@@ -92,6 +119,8 @@ def _extract_single_frame(
     if crop is not None:
         x, y, w, h = crop
         filters.append(f"crop={w}:{h}:{x}:{y}")
+    if aspect is not None:
+        filters.append(cover_crop_filter(aspect, focus))
     if width and width > 0:
         filters.append(f"scale={int(width)}:-2")
 
@@ -129,6 +158,8 @@ def extract_frames(
     *,
     width: int | None = None,
     crop: tuple[int, int, int, int] | None = None,
+    aspect: float | None = None,
+    focus: tuple[float, float] | None = None,
     labels: bool = True,
 ) -> dict[str, Any]:
     """Extract frames at explicit timestamps to a file (if 1 timestamp) or directory."""
@@ -152,7 +183,7 @@ def extract_frames(
         out_img = target if single_file else target / f"frame_{idx:04d}_{int(round(t_s * 1000)):07d}ms.jpg"
         lbl = _fmt_mmss(t_s) if labels else None
         was_labeled = _extract_single_frame(
-            video, t_s, out_img, width=width, crop=crop, label=lbl, font_path=font
+            video, t_s, out_img, width=width, crop=crop, aspect=aspect, focus=focus, label=lbl, font_path=font
         )
         any_labeled = any_labeled or was_labeled
         tiles.append({
@@ -178,6 +209,8 @@ def build_contact_sheet(
     window: tuple[float, float] | None = None,
     width: int = 320,
     crop: tuple[int, int, int, int] | None = None,
+    aspect: float | None = None,
+    focus: tuple[float, float] | None = None,
     labels: bool = True,
 ) -> dict[str, Any]:
     """Build a `cols x rows` annotated contact sheet over `window` via fast input-seek sampling."""
@@ -213,7 +246,7 @@ def build_contact_sheet(
             tile_img = tmp / f"tile_{idx:04d}.jpg"
             lbl = _fmt_mmss(t_s) if labels else None
             was_labeled = _extract_single_frame(
-                video, t_s, tile_img, width=width, crop=crop, label=lbl, font_path=font
+                video, t_s, tile_img, width=width, crop=crop, aspect=aspect, focus=focus, label=lbl, font_path=font
             )
             any_labeled = any_labeled or was_labeled
             tiles.append({
@@ -270,7 +303,8 @@ def load_notes(path: str | Path) -> list[dict[str, Any]]:
 
 
 def build_shot_sheet(video_path: str | Path, cuts: Sequence[float], out_image: str | Path, *, window: tuple[float, float],
-                     width: int = 240, crop: tuple[int, int, int, int] | None = None, split_s: float = 3.0,
+                     width: int = 240, crop: tuple[int, int, int, int] | None = None, aspect: float | None = None,
+                     focus: tuple[float, float] | None = None, split_s: float = 3.0,
                      labels: bool = True, far: tuple[float, float] | None = None, marks: Sequence[float] = (),
                      notes: Sequence[dict[str, Any]] = ()) -> dict[str, Any]:
     """One head+tail tile pair per shot piece inside `window` (plus pieces of the wider `far` range, tagged `far`), labelled
@@ -296,7 +330,7 @@ def build_shot_sheet(video_path: str | Path, cuts: Sequence[float], out_image: s
             tag = f"#{pc['n']} {pc['len']:.1f}s" + (" far" if pc["far"] else "") + ("".join(f" *{j}" for j in pc["marks"]))
             for t_s, lbl in ((pc["in"] + 0.1, tag), (pc["out"] - 0.1, _fmt_mmss(pc["in"]))):
                 was_labeled = _extract_single_frame(
-                    video, t_s, tmp / f"tile_{idx:04d}.jpg", width=width, crop=crop,
+                    video, t_s, tmp / f"tile_{idx:04d}.jpg", width=width, crop=crop, aspect=aspect, focus=focus,
                     label=(lbl if labels else None), font_path=font,
                 )
                 any_labeled = any_labeled or was_labeled
@@ -347,6 +381,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--notes", help="With --shots, timed notes JSON ({start,end,text} list or a transcript) attached to each piece.")
     parser.add_argument("--window", help="Optional time window START:END in seconds.")
     parser.add_argument("--crop", help="Optional source pixel crop x,y,w,h.")
+    parser.add_argument("--aspect", help="Optional cover-crop target aspect ratio (e.g. 3:4, 9:16, 1080x1440).")
+    parser.add_argument("--focus", help="Optional normalized subject center cx,cy in [0,1] for --aspect cover preview.")
     parser.add_argument("--width", type=int, default=None, help="Target frame/tile width in px (default 240 for --shots, 320 otherwise).")
     parser.add_argument("--no-labels", action="store_true", help="Do not burn timestamp labels.")
     parser.add_argument("--out", required=True, help="Output image path (grid/shots/single) or directory.")
@@ -357,6 +393,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     duration = float(info.get("duration_s") or 0.0)
     win = _parse_window(args.window, duration) if args.window else None
     crop = _parse_crop(args.crop)
+    aspect = _parse_aspect(args.aspect)
+    focus = _parse_focus_arg(args.focus)
+    if focus is not None and aspect is None:
+        raise ValueError("--focus requires --aspect (e.g. 3:4 or 9:16)")
     labels = not args.no_labels
     width = args.width if args.width is not None else (240 if args.shots else 320)
 
@@ -366,7 +406,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.split <= 0:
             raise ValueError("--split must be positive")
         meta = build_shot_sheet(args.video, _probe_cuts(args.shots, args.video), args.out, window=win,
-                                width=width, crop=crop, split_s=args.split, labels=labels,
+                                width=width, crop=crop, aspect=aspect, focus=focus, split_s=args.split, labels=labels,
                                 far=_parse_window(args.far, duration) if args.far else None,
                                 marks=[float(x) for x in (args.marks or "").split(",") if x.strip()],
                                 notes=load_notes(args.notes) if args.notes else ())
@@ -376,7 +416,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise ValueError(f"Invalid --grid '{args.grid}'; expected CxR")
         meta = build_contact_sheet(
             args.video, int(cols_s), int(rows_s), args.out,
-            window=win, width=width, crop=crop, labels=labels,
+            window=win, width=width, crop=crop, aspect=aspect, focus=focus, labels=labels,
         )
     else:
         if args.at:
@@ -391,7 +431,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             while cur < s1:
                 ts.append(round(cur, 4))
                 cur += step
-        meta = extract_frames(args.video, ts, args.out, width=width, crop=crop, labels=labels)
+        meta = extract_frames(args.video, ts, args.out, width=width, crop=crop, aspect=aspect, focus=focus, labels=labels)
 
     if args.out_json:
         save_json(args.out_json, meta)

@@ -7,6 +7,8 @@ import functools
 import json
 import math
 import re
+import statistics
+import subprocess
 import sys
 import wave
 from pathlib import Path
@@ -16,15 +18,18 @@ from _common import filter_script_args, has_tool, resolve_source, run_cmd, timel
 
 __all__ = [
     "CODEC_PEAK_HEADROOM_DB",
+    "bgm_duck_level",
     "build_loudnorm_filter",
     "coalesce_duck_windows",
     "correct_aac_true_peak",
     "default_bridge",
+    "detect_subtitle_offset_hints",
     "ducking_expression",
     "ducking_filters",
     "ducking_keyframes",
     "measure_loudness",
     "normalize_wav_rms",
+    "pcm_rms_20ms",
 ]
 
 LIMITER_HEADROOM_DB = 1.0
@@ -145,6 +150,15 @@ def _narration_windows(timeline: dict[str, Any], base_dir: Path | None = None) -
     return windows
 
 
+def bgm_duck_level(duck: dict[str, Any] | None, bgm_gain: float) -> float | None:
+    """Return ducked BGM gain under narration only when explicitly configured below `bgm_gain`."""
+    raw = (duck or {}).get("bgm_under_narration")
+    if raw is None:
+        return None
+    val = max(0.0, float(raw))
+    return val if val < bgm_gain else None
+
+
 def ducking_keyframes(timeline: dict[str, Any], *, base_dir: Path | None = None) -> dict[str, list[dict[str, float]]]:
     """Derive canonical `{"original": [...], "bgm": [...]}` keyframes from `timeline.json` v3."""
     _spans, total_dur = timeline_video_spans(timeline)
@@ -154,13 +168,14 @@ def ducking_keyframes(timeline: dict[str, Any], *, base_dir: Path | None = None)
     fade_s = float(duck.get("fade_s", 0.25))
     bridge_s = float(duck.get("bridge_s", default_bridge(fade_s)))
     orig_under = float(duck.get("under_narration", 0.18))
-    bgm_under = float(duck.get("bgm_under_narration", 0.12))
     narr_spans = _narration_windows(timeline, base_dir=base_dir)
     bgm_tracks = (timeline.get("audio") or {}).get("bgm") or []
     bgm_idle = float(bgm_tracks[0].get("gain", 0.25)) if bgm_tracks else 0.25
+    bgm_under = bgm_duck_level(duck, bgm_idle)
     return {
         "original": ducking_keyframes_for_span([(s, e, orig_under) for s, e in narr_spans], 1.0, fade_s, 0.0, total_dur, bridge_s),
-        "bgm": ducking_keyframes_for_span([(s, e, min(bgm_idle, bgm_under)) for s, e in narr_spans], bgm_idle, fade_s, 0.0, total_dur, bridge_s),
+        "bgm": ducking_keyframes_for_span([(s, e, bgm_under) for s, e in narr_spans], bgm_idle, fade_s, 0.0, total_dur, bridge_s)
+        if bgm_under is not None else [],
     }
 
 
@@ -351,3 +366,87 @@ def correct_aac_true_peak(
         "true_peak": round(delivered["true_peak"], 2) if delivered else None,
         "peak_target_dbtp": peak_target, "corrections": corrections,
     }
+
+
+def pcm_rms_20ms(media: str | Path, lo: float, hi: float) -> list[float]:
+    """Return 20 ms linear RMS samples across `[max(0, lo), hi]` via 16 kHz mono PCM decode."""
+    lo_c = max(0.0, float(lo))
+    dur = float(hi) - lo_c
+    if dur < 0.04 or not has_tool("ffmpeg"):
+        return []
+    res = subprocess.run(
+        ["ffmpeg", "-v", "error", "-ss", f"{lo_c:.3f}", "-t", f"{dur:.3f}", "-i", str(media),
+         "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"],
+        capture_output=True, timeout=60,
+    )
+    if res.returncode != 0:
+        return []
+    pcm = array.array("h")
+    pcm.frombytes(res.stdout[:len(res.stdout) // 2 * 2])
+    if sys.byteorder != "little":
+        pcm.byteswap()
+    return [math.sqrt(sum(v * v for v in pcm[i * 320:(i + 1) * 320]) / 320) for i in range(len(pcm) // 320)]
+
+
+def detect_subtitle_offset_hints(
+    media: str | Path, blocks: Sequence[tuple[str, Sequence[dict[str, Any]]]],
+    segs: Sequence[dict[str, Any]], src_label: str,
+) -> list[str]:
+    """Detect edge speech bleed and systematic transcript shift against local PCM audio."""
+    if not blocks or not segs or not Path(media).is_file():
+        return []
+    hints: list[str] = []
+    shifts: list[float] = []
+    text_segs = [s for s in segs if str(s.get("text") or "").strip()]
+    for iid, parts in blocks:
+        win_lo = max(0.0, min(p["in"] for p in parts) - 1.5)
+        win_hi = max(p["out"] for p in parts) + 1.5
+        rms = pcm_rms_20ms(media, win_lo, win_hi)
+        if len(rms) < 10:
+            continue
+        dbs = [20.0 * math.log10(max(r, 1e-9) / 32768.0) for r in rms]
+        s_dbs = sorted(dbs)
+        floor_db = s_dbs[int(0.15 * (len(s_dbs) - 1))]
+        speech_db = s_dbs[int(0.85 * (len(s_dbs) - 1))]
+        if speech_db - floor_db < 12.0:
+            continue
+        thr = min(speech_db - 4.0, max(-34.0, floor_db + 10.0))
+
+        def _max_db(t0: float, t1: float) -> float:
+            i0 = max(0, int((t0 - win_lo) / 0.02))
+            i1 = min(len(dbs), int(math.ceil((t1 - win_lo) / 0.02)))
+            return max(dbs[i0:i1]) if i1 > i0 else -99.0
+
+        for p in parts:
+            g = p["segs"]
+            if g and g[0].get("text") and p["in"] < g[0]["start"] - 0.08 and _max_db(p["in"], min(p["in"] + 0.12, g[0]["start"] - 0.04)) >= thr:
+                hints.append(f"{iid}: audio at cut-in {p['in']:.2f}s is active before subtitle {g[0]['start']:.2f}s; check for previous-line bleed or subtitle offset")
+            if g and g[-1].get("text") and p["out"] > g[-1]["end"] + 0.08 and _max_db(max(p["out"] - 0.12, g[-1]["end"] + 0.04), p["out"]) >= thr:
+                hints.append(f"{iid}: audio at cut-out {p['out']:.2f}s is still active after subtitle {g[-1]['end']:.2f}s; check for clipped tail or subtitle offset")
+
+        for idx, s in enumerate(text_segs):
+            if s["end"] <= win_lo + 0.5 or s["start"] >= win_hi - 0.5:
+                continue
+            prev_end = text_segs[idx - 1]["end"] if idx > 0 else 0.0
+            nxt_start = text_segs[idx + 1]["start"] if idx + 1 < len(text_segs) else win_hi + 2.0
+            if s["start"] - prev_end >= 0.45:
+                k0 = max(3, int((s["start"] - 1.2 - win_lo) / 0.02))
+                k1 = min(len(dbs) - 3, int((min(s["start"] + 1.2, s["end"] + 0.6) - win_lo) / 0.02))
+                cands = [win_lo + k * 0.02 - s["start"] for k in range(k0, k1)
+                         if all(dbs[j] < thr - 3.0 for j in range(k - 3, k)) and all(dbs[j] >= thr for j in range(k, k + 3))]
+                if cands:
+                    shifts.append(min(cands, key=abs))
+            if nxt_start - s["end"] >= 0.45:
+                k0 = max(3, int((max(s["start"] - 0.6, s["end"] - 1.2) - win_lo) / 0.02))
+                k1 = min(len(dbs) - 3, int((s["end"] + 1.2 - win_lo) / 0.02))
+                cands = [win_lo + k * 0.02 - s["end"] for k in range(k0, k1)
+                         if all(dbs[j] >= thr for j in range(k - 3, k)) and all(dbs[j] < thr - 3.0 for j in range(k, k + 3))]
+                if cands:
+                    shifts.append(min(cands, key=abs))
+
+    if len(shifts) >= 2:
+        med = statistics.median(shifts)
+        agree = sum(1 for d in shifts if abs(d - med) <= 0.30)
+        if abs(med) >= 0.25 and agree >= max(2, len(shifts) // 2 + 1):
+            hints.append(f"{src_label}: subtitle timestamps appear shifted by {med:+.2f}s vs audio ({agree}/{len(shifts)} edges); align external/multi-lang subtitles to prevent clipping or previous-line bleed")
+    return hints

@@ -177,3 +177,19 @@ def test_frames_shot_sheet_tags_far_pieces_marks_and_notes(synthetic_media: dict
     near, far = meta["pieces"]
     assert not near["far"] and near["marks"] == [0] and near["note"] == "她拿起手机"
     assert far["far"] and far["marks"] == [] and far["note"] == "门外有人"
+
+
+def test_frames_aspect_and_focus_cover_crop_preview(synthetic_media: dict[str, Path], tmp_path: Path) -> None:
+    import _common
+
+    out_img = tmp_path / "cover_3x4.jpg"
+    rc = frames.main([
+        str(synthetic_media["v1"]), "--at", "0.5", "--aspect", "3:4", "--focus", "0.25,0.5",
+        "--width", "180", "--no-labels", "--out", str(out_img),
+    ])
+    assert rc == 0 and out_img.is_file()
+    info = _common.probe_media(out_img)
+    assert info["width"] == 180 and info["height"] == 240  # exact 3:4 portrait crop from 320x240 landscape
+
+    with pytest.raises(ValueError, match="--aspect"):
+        frames.main([str(synthetic_media["v1"]), "--at", "0.5", "--focus", "0.5,0.5", "--out", str(tmp_path / "bad.jpg")])

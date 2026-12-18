@@ -9,6 +9,7 @@ import json
 import math
 import re
 import statistics
+import subprocess
 import sys
 import tempfile
 import wave
@@ -16,7 +17,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from _audio import measure_loudness
-from _common import has_tool, load_json, parse_fps, probe_media, run_cmd, save_json, timeline_video_spans
+from _common import canvas_cover_aspect, has_tool, load_json, parse_fps, probe_media, resolve_source, run_cmd, save_json, timeline_video_spans
 
 __all__ = ["check_media", "main"]
 
@@ -24,6 +25,10 @@ _BLACK_RE = re.compile(r"black_start:(\d+(?:\.\d+)?)\s+black_end:(\d+(?:\.\d+)?)
 _FREEZE_START_RE = re.compile(r"freeze_start:\s*(\d+(?:\.\d+)?)")
 _FREEZE_DUR_RE = re.compile(r"freeze_duration:\s*(\d+(?:\.\d+)?)")
 _SILENCE_DUR_RE = re.compile(r"silence_duration:\s*(\d+(?:\.\d+)?)")
+_QUOTE_RE = re.compile(r"[「“]([^」”\n]{4,60})[」”]")
+_TS_RE = re.compile(r"(?<![\d.])(\d{1,2}):(\d{2})(?::(\d{2}))?(?![\d.])")
+_ASPECT_TOKENS = frozenset({"1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "9:16", "16:9", "16:10", "21:9"})
+_NORM_RE = re.compile(r"[\s，。！？、；：“”\"'‘’「」『』,.!?;:()（）—…\-]+")
 
 
 def _entry(status: str, detail: str, evidence: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -98,9 +103,149 @@ def _scan_edge_audio(media: Path, timeline: dict[str, Any] | None, spans: Sequen
     return warns
 
 
-def check_media(media_path: str | Path, *, timeline: dict[str, Any] | None = None, timeline_path: str | Path | None = None) -> dict[str, Any]:
+def _scan_edge_luma(media: Path, dur: float, end_fade_s: float) -> list[dict[str, Any]]:
+    if not has_tool("ffmpeg") or dur < 0.5:
+        return []
+    hints: list[dict[str, Any]] = []
+    for tag, s0, s1 in (("head", 0.0, min(3.0, dur)), ("tail", max(0.0, dur - 3.0), max(0.0, dur - max(0.0, end_fade_s)))):
+        if s1 - s0 < 0.5:
+            continue
+        res = subprocess.run(
+            ["ffmpeg", "-v", "error", "-ss", f"{s0:.3f}", "-t", f"{s1 - s0:.3f}", "-i", str(media),
+             "-vf", "fps=2,scale=64:48,format=gray", "-f", "rawvideo", "-"],
+            capture_output=True, timeout=30,
+        )
+        raw = res.stdout or b""
+        if res.returncode != 0 or len(raw) < 3072:
+            continue
+        frame_means = [sum(raw[i * 3072:(i + 1) * 3072]) / 3072.0 for i in range(len(raw) // 3072)]
+        mean_y, min_y = sum(frame_means) / len(frame_means), min(frame_means)
+        if mean_y < 28.0 or min_y < 16.0:
+            hints.append({"check": "visual_health", "code": f"dark_{tag}_frames", "mean_y": round(mean_y, 1),
+                          "min_y": round(min_y, 1), "detail": f"{tag} frames very dark (mean_y={mean_y:.1f}, min_y={min_y:.1f})"})
+    return hints
+
+
+def _framing_hints(timeline: dict[str, Any] | None, base_dir: Path | None) -> list[dict[str, Any]]:
+    if not timeline:
+        return []
+    hints: list[dict[str, Any]] = []
+    clips = timeline.get("video") or ()
+    aspect = canvas_cover_aspect(timeline)
+    if aspect is not None and aspect < 0.9:
+        src_dims: dict[str, tuple[int, int]] = {}
+        unfocused: list[str] = []
+        for idx, c in enumerate(clips):
+            if c.get("focus") is not None or c.get("crop"):
+                continue
+            ref = str(c.get("source") or "")
+            if ref not in src_dims:
+                sp = resolve_source(timeline, ref, base_dir)
+                if sp.is_file():
+                    try:
+                        inf = probe_media(sp)
+                        src_dims[ref] = (int(inf.get("width") or 0), int(inf.get("height") or 0))
+                    except Exception:
+                        src_dims[ref] = (0, 0)
+                else:
+                    src_dims[ref] = (0, 0)
+            sw, sh = src_dims[ref]
+            if sw > sh > 0:
+                unfocused.append(str(c.get("id") or f"v{idx + 1}"))
+        if unfocused:
+            hints.append({"check": "visual_health", "code": "unfocused_portrait_cover", "clip_ids": unfocused[:8],
+                          "detail": f"{len(unfocused)} landscape clip(s) use portrait cover without focus/crop; verify faces are centered"})
+    for i in range(1, len(clips)):
+        p, q = clips[i - 1], clips[i]
+        if p.get("source") == q.get("source") and 0.0 < float(q.get("in", 0.0)) - float(p.get("out", 0.0)) <= 4.0:
+            if p.get("focus") != q.get("focus") or p.get("crop") != q.get("crop"):
+                hints.append({"check": "visual_health", "code": "same_source_framing_jump",
+                              "clip_ids": [p.get("id", f"v{i}"), q.get("id", f"v{i + 1}")],
+                              "detail": "adjacent clips from same source jump pause with different focus/crop"})
+    return hints
+
+
+def _check_promo_alignment(promo_path: Path | None, timeline: dict[str, Any] | None, dur: float) -> tuple[bool, list[dict[str, Any]]]:
+    if not promo_path or not promo_path.is_file() or not timeline:
+        return False, []
+    text = promo_path.read_text(encoding="utf-8", errors="replace")
+    parts = [str(s.get("text") or "") for s in (timeline.get("subtitles") or ())]
+    parts.extend(str(n.get("text") or "") for n in (timeline.get("audio") or {}).get("narration") or ())
+    parts.extend(str(n.get("spoken_text") or "") for n in (timeline.get("audio") or {}).get("narration") or ())
+    parts.append(str((timeline.get("meta") or {}).get("title") or ""))
+    corpus = _NORM_RE.sub("", " ".join(parts))
+    hints: list[dict[str, Any]] = []
+    seen_q: set[str] = set()
+    for m in _QUOTE_RE.finditer(text):
+        q = m.group(1).strip()
+        nq = _NORM_RE.sub("", q)
+        if len(nq) >= 4 and nq not in seen_q:
+            seen_q.add(nq)
+            if nq not in corpus:
+                hints.append({"check": "subtitle_and_timing", "code": "promo_quote_mismatch", "quote": q,
+                              "detail": f"PROMO.md quote not found in timeline narration/subtitles: {q}"})
+    for m in _TS_RE.finditer(text):
+        raw_ts = m.group(0)
+        if raw_ts in _ASPECT_TOKENS:
+            continue
+        a, b, c = int(m.group(1)), int(m.group(2)), m.group(3)
+        if (c is None and b >= 60) or (c is not None and (b >= 60 or int(c) >= 60)):
+            continue
+        sec = (a * 3600 + b * 60 + int(c)) if c is not None else (a * 60 + b)
+        if sec > dur + 0.5:
+            hints.append({"check": "subtitle_and_timing", "code": "promo_timestamp_out_of_range", "timestamp": raw_ts,
+                          "seconds": sec, "video_end": round(dur, 2),
+                          "detail": f"PROMO.md timestamp {raw_ts} ({sec}s) exceeds video duration {dur:.2f}s"})
+    return True, hints
+
+
+def _render_tile_sheet(media: Path, timestamps: Sequence[float], out_img: Path) -> str | None:
+    if not timestamps or not has_tool("ffmpeg"):
+        return None
+    out_img.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="chk_insp_") as td:
+        tmp = Path(td)
+        for idx, t_s in enumerate(timestamps):
+            run_cmd(["ffmpeg", "-y", "-v", "error", "-ss", f"{max(0.0, t_s):.3f}", "-i", str(media),
+                     "-frames:v", "1", "-vf", "scale=256:-2", "-q:v", "3", str(tmp / f"t_{idx:02d}.jpg")], check=True)
+        cols = min(3, len(timestamps))
+        rows = (len(timestamps) + cols - 1) // cols
+        run_cmd(["ffmpeg", "-y", "-v", "error", "-framerate", "1", "-i", str(tmp / "t_%02d.jpg"),
+                 "-vf", f"tile={cols}x{rows}:padding=2:margin=2:color=black", "-frames:v", "1", "-q:v", "3", str(out_img)], check=True)
+    return str(out_img)
+
+
+def _build_inspect_sheets(media: Path, dur: float, timeline: dict[str, Any] | None, out_dir: Path) -> dict[str, str]:
+    sheets: dict[str, str] = {}
+    if dur <= 0:
+        return sheets
+    head_ts = [min(max(0.0, dur - 0.05), min(3.0, dur) * (i + 0.5) / 6.0) for i in range(6)]
+    tail_s0 = max(0.0, dur - 3.0)
+    tail_ts = [min(max(0.0, dur - 0.05), tail_s0 + (dur - tail_s0) * (i + 0.5) / 6.0) for i in range(6)]
+    if p := _render_tile_sheet(media, head_ts, out_dir / "head_3s.jpg"):
+        sheets["head_3s"] = p
+    if p := _render_tile_sheet(media, tail_ts, out_dir / "tail_3s.jpg"):
+        sheets["tail_3s"] = p
+    narrs = sorted((timeline or {}).get("audio", {}).get("narration") or (), key=lambda n: float(n.get("at", 0.0))) if timeline else []
+    if narrs:
+        pick = narrs if len(narrs) <= 6 else [narrs[int(i * len(narrs) / 6)] for i in range(6)]
+        pts = [min(max(0.0, dur - 0.05), float(n.get("at", 0.0)) + float(n.get("duration") or 0.4) * 0.5) for n in pick]
+        if p := _render_tile_sheet(media, pts, out_dir / "narr_frames.jpg"):
+            sheets["narr_frames"] = p
+    return sheets
+
+
+def check_media(
+    media_path: str | Path,
+    *,
+    timeline: dict[str, Any] | None = None,
+    timeline_path: str | Path | None = None,
+    promo_path: str | Path | None = None,
+    inspect_dir: str | Path | None = None,
+) -> dict[str, Any]:
     """Run all 7 physical-only checks and return check.json v1 payload."""
     media = Path(media_path)
+    base_dir = Path(timeline_path).resolve().parent if timeline_path else None
     limitations = ["Physical checks only: story arc, framing taste, BGM fit, and subtitle prose require Agent or human review."]
     checks: dict[str, dict[str, Any]] = {}
     review_hints: list[dict[str, Any]] = []
@@ -203,12 +348,21 @@ def check_media(media_path: str | Path, *, timeline: dict[str, Any] | None = Non
             detail = "; ".join(a_fails) if a_fails else f"{loud['integrated']:.1f} LUFS, {loud['true_peak']:.1f} dBTP" + (f" ({'; '.join(a_warns)})" if a_warns else "")
             checks["audio_health"] = _entry(status, detail, {"lufs_i": telemetry["lufs_i"], "true_peak_dbtp": telemetry["true_peak_dbtp"], "dead_air_spans_s": dead_air, "edge_audio_warnings": edge_warns})
 
-    # 6. visual_health (soft warn only: black cards / deliberate freezes require Agent visual check)
+    # 6. visual_health (soft warn only: black cards / deliberate freezes / dark edges / framing require Agent check)
     blacks, freezes = _scan_visual(media)
+    edge_dark = _scan_edge_luma(media, dur, float((timeline or {}).get("end_fade_s") or 0.0))
+    frame_warns = _framing_hints(timeline, base_dir)
     telemetry["black_spans"], telemetry["freeze_spans"] = blacks, freezes
     review_hints.extend({"check": "visual_health", "code": "black_span", **b} for b in blacks)
     review_hints.extend({"check": "visual_health", "code": "freeze_span", **f} for f in freezes)
-    checks["visual_health"] = _entry("warn" if (blacks or freezes) else "pass", f"black_spans={len(blacks)}, freeze_spans={len(freezes)}", {"black_spans": blacks, "freeze_spans": freezes})
+    review_hints.extend(edge_dark)
+    review_hints.extend(frame_warns)
+    v_warns = bool(blacks or freezes or edge_dark or frame_warns)
+    checks["visual_health"] = _entry(
+        "warn" if v_warns else "pass",
+        f"black_spans={len(blacks)}, freeze_spans={len(freezes)}" + (f", hints={len(edge_dark) + len(frame_warns)}" if (edge_dark or frame_warns) else ""),
+        {"black_spans": blacks, "freeze_spans": freezes, "edge_dark": edge_dark, "framing_hints": frame_warns},
+    )
 
     # 7. subtitle_and_timing (hard fail only on deterministic non-positive spans; overlaps/trailing are soft warns)
     if not timeline:
@@ -242,6 +396,17 @@ def check_media(media_path: str | Path, *, timeline: dict[str, Any] | None = Non
             status = "fail" if t_fails else ("warn" if t_warns else "pass")
             checks["subtitle_and_timing"] = _entry(status, "; ".join(t_fails + t_warns) if (t_fails or t_warns) else f"{len(subs)} subtitles, {len(narrs)} narration segs, 0 collisions")
 
+    p_path = Path(promo_path) if promo_path else (base_dir / "PROMO.md" if base_dir else None)
+    promo_checked, promo_hints = _check_promo_alignment(p_path, timeline, dur)
+    if promo_checked:
+        telemetry["promo_checked"] = True
+        telemetry["promo_warnings"] = promo_hints
+        review_hints.extend(promo_hints)
+        if promo_hints and checks["subtitle_and_timing"]["status"] == "pass":
+            checks["subtitle_and_timing"] = _entry("warn", f"{len(promo_hints)} PROMO.md alignment hint(s)")
+    if inspect_dir and info and info.get("has_video"):
+        telemetry["inspect_sheets"] = _build_inspect_sheets(media, dur, timeline, Path(inspect_dir))
+
     return {"schema_version": 1, "media": str(media), "timeline": str(timeline_path) if timeline_path else None, "ok": all(row["status"] != "fail" for row in checks.values()), "checks": checks, "review_hints": review_hints, "telemetry": telemetry, "limitations": limitations}
 
 
@@ -249,10 +414,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run physical-only media checks (check.json v1).")
     parser.add_argument("media", help="Rendered media path.")
     parser.add_argument("--timeline", help="Optional canonical timeline.json to verify geometry/sync/timing against.")
+    parser.add_argument("--promo", help="Optional PROMO.md path to check quotes/timestamps against timeline (defaults to PROMO.md next to --timeline).")
+    parser.add_argument("--inspect-dir", help="Optional directory to dump head_3s.jpg, tail_3s.jpg, and narr_frames.jpg for visual inspection.")
     parser.add_argument("--out", help="Output check.json path (prints to stdout if omitted).")
     args = parser.parse_args(argv)
     tl = load_json(args.timeline) if args.timeline else None
-    report = check_media(args.media, timeline=tl, timeline_path=args.timeline)
+    report = check_media(args.media, timeline=tl, timeline_path=args.timeline, promo_path=args.promo, inspect_dir=args.inspect_dir)
     save_json(args.out, report) if args.out else sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     return 0 if report["ok"] else 1
 

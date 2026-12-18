@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # Hard anti-bloat guardrails (raise explicitly with an .agents/notes/ rationale if needed).
 MAX_SCRIPT_MODULE_LINES = 550
-SKILL_TOTAL_PY_LOC_BUDGET = 5600  # 2026-11-25 raised for plan.py + frames --shots, see .agents/notes/implemented/feature/2026-11-25-long-form-recap.md
+SKILL_TOTAL_PY_LOC_BUDGET = 6200  # 2026-12-18 raised for end-fade, RTL subs, subject-centered cover+focus, subtitle offset check, PROMO/edge QA; see .agents/notes/implemented/feature/2026-12-18-craft-audio-focus-qa.md
 MAX_PY_FILES_PER_SKILL = 20
 SKILL_MD_CHAR_BUDGET = 4300  # 2026-11-25 raised for the long-form entry points, same note
 REFERENCE_CHAR_BUDGET = 2500

@@ -16,10 +16,14 @@ __all__ = [
 
 _HEX_COLOR_RE = re.compile(r"^#([0-9a-fA-F]{6})([0-9a-fA-F]{2})?$")
 _ASS_COLOR_RE = re.compile(r"^&H([0-9a-fA-F]{6}|[0-9a-fA-F]{8})&?$", re.IGNORECASE)
-_SRT_TIME_RE = re.compile(r"(?:(\d{1,2}):)?(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(?:(\d{1,2}):)?(\d{2}):(\d{2})[,.](\d{3})")
-_TRAILING_PUNCT = "。，、；：,.;:"
-_CLAUSE_PUNCT = set("，、；：,;！？!?。")
+_SRT_TIME_RE = re.compile(
+    r"(?:(\d{1,2}):)?(\d{2}):(\d{2})(?:[,.](\d{1,3}))?\s*-->\s*(?:(\d{1,2}):)?(\d{2}):(\d{2})(?:[,.](\d{1,3}))?"
+)
+_TRAILING_PUNCT = "。，、；：,.;:،؛"
+_CLAUSE_PUNCT = set("，、；：,;！？!?。،؛؟")
 _SOFT_BREAK_HEAD = set("但却而在把被让用从到和与又就才也")
+_RTL_RE = re.compile(r"[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]")
+_RTL_LANGS = frozenset({"ar", "arc", "dv", "fa", "ha", "he", "iw", "khw", "ks", "ku", "ps", "sd", "ug", "ur", "yi"})
 _REF_W, _REF_H = 1280.0, 720.0
 
 
@@ -65,12 +69,44 @@ def escape_ass_text(text: str) -> str:
     )
 
 
+def _is_wide_glyph(ch: str) -> bool:
+    cp = ord(ch)
+    return (
+        0x1100 <= cp <= 0x11FF
+        or 0x2E80 <= cp <= 0x9FFF
+        or 0xAC00 <= cp <= 0xD7AF
+        or 0xF900 <= cp <= 0xFAFF
+        or 0xFE10 <= cp <= 0xFE6F
+        or 0xFF00 <= cp <= 0xFF60
+        or cp >= 0x1F000
+    )
+
+
 def _display_width(text: str) -> float:
-    return sum(1.0 if ord(ch) > 0x7F else 0.55 for ch in text)
+    return sum(1.0 if _is_wide_glyph(ch) else 0.55 for ch in text)
 
 
 def _tokenize_atomic(text: str) -> list[str]:
-    return re.findall(r"[A-Za-z0-9]+(?:[.'%/:+-][A-Za-z0-9]+)*[%％]?|\s+|.", text)
+    return re.findall(
+        r"[A-Za-z0-9]+(?:[.'%/:+-][A-Za-z0-9]+)*[%％]?|[\u0590-\u08FF\u0400-\u04FF\uFB1D-\uFEFF]+|\s+|.",
+        text,
+    )
+
+
+def _is_rtl_style(cfg: dict[str, Any], cues: Sequence[dict[str, Any]]) -> bool:
+    if cfg.get("rtl") is not None:
+        return bool(cfg["rtl"])
+    lang = str(cfg.get("language") or cfg.get("lang") or "").strip().lower()
+    if lang and re.split(r"[-_]", lang)[0] in _RTL_LANGS:
+        return True
+    return any(_RTL_RE.search(str(c.get("text") or "")) for c in cues)
+
+
+def _rtl_line_mark(text: str, *, force: bool = False) -> str:
+    return "\n".join(
+        ("\u200F" + ln if ln and not ln.startswith("\u200F") and (force or _RTL_RE.search(ln)) else ln)
+        for ln in text.split("\n")
+    )
 
 
 def _clean_line(line: str, strip_trailing_punct: bool) -> str:
@@ -128,24 +164,37 @@ def wrap_subtitle_text(
     return "\n".join(line for line in lines if line)
 
 
-def _parse_ts(h: str | None, m: str, s: str, ms: str) -> float:
-    return int(h or 0) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000.0
+def _parse_ts(h: str | None, m: str, s: str, ms: str | None) -> float:
+    ms_val = int(ms.ljust(3, "0")) if ms else 0
+    return int(h or 0) * 3600 + int(m) * 60 + int(s) + ms_val / 1000.0
 
 
 def parse_srt(path: str | Path) -> list[dict[str, Any]]:
     """Parse an SRT or WebVTT file into `[{"start", "end", "text"}]`."""
     raw = Path(path).read_text(encoding="utf-8", errors="replace").lstrip("\ufeff")
+    lines = [line.strip() for line in raw.splitlines()]
+    is_vtt = bool(lines and lines[0].upper().startswith("WEBVTT"))
+    ts_hits = [(idx, m) for idx, line in enumerate(lines) if (m := _SRT_TIME_RE.search(line))]
     cues: list[dict[str, Any]] = []
-    for block in re.split(r"\r?\n\s*\r?\n", raw.strip()):
-        lines = [line.strip() for line in block.splitlines() if line.strip()]
-        if not lines or lines[0].upper().startswith("WEBVTT"):
-            continue
-        ts_idx = next((i for i, line in enumerate(lines) if _SRT_TIME_RE.search(line)), None)
-        match = _SRT_TIME_RE.search(lines[ts_idx]) if ts_idx is not None else None
-        if not match or ts_idx is None:
-            continue
+    for pos, (ts_idx, match) in enumerate(ts_hits):
         start, end = _parse_ts(*match.groups()[:4]), _parse_ts(*match.groups()[4:])
-        text = "\n".join(lines[ts_idx + 1 :]).strip()
+        stop = ts_hits[pos + 1][0] if pos + 1 < len(ts_hits) else len(lines)
+        body: list[str] = []
+        broke = False
+        last_idx = -1
+        for idx in range(ts_idx + 1, stop):
+            line = lines[idx]
+            if is_vtt and not lines[idx - 1] and line.split(" ", 1)[0] in {"NOTE", "STYLE", "REGION"}:
+                broke = True
+                break
+            if line:
+                body.append(line)
+                last_idx = idx
+        has_next = pos + 1 < len(ts_hits)
+        vtt_cue_id = is_vtt and last_idx == stop - 1 and last_idx >= 2 and not lines[last_idx - 1]
+        if has_next and not broke and body and (body[-1].isdigit() or vtt_cue_id):
+            body.pop()
+        text = "\n".join(body).strip()
         if text and end > start:
             cues.append({"start": round(start, 4), "end": round(end, 4), "text": text})
     return cues
@@ -206,17 +255,20 @@ def write_ass(
     outline_col = normalize_ass_color(cfg.get("outline_color"), "&H00000000")
     outline, shadow, glow = round(float(cfg.get("outline", 2.5)), 2), round(float(cfg.get("shadow", 1.0)), 2), float(cfg.get("glow", 0.0))
     strip_punct = bool(cfg.get("strip_trailing_punct", True))
+    rtl = _is_rtl_style(cfg, cues)
+    raw_enc = cfg.get("encoding")
+    encoding = int(raw_enc) if raw_enc is not None else (-1 if rtl else 1)
 
     lines = [
         "[Script Info]", "ScriptType: v4.00+", "WrapStyle: 0", "ScaledBorderAndShadow: yes",
         f"PlayResX: {cw}", f"PlayResY: {ch}", "", "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-        f"Style: Default,{font_name},{font_size},{primary},&H000000FF,{outline_col},&H64000000,-1,0,0,0,100,100,0,0,1,{outline},{shadow},2,{margin_l},{margin_r},{margin_v},1",
-        f"Style: Dialogue,{font_name},{font_size},&H00E8E8E8,&H000000FF,{outline_col},&H64000000,0,0,0,0,100,100,0,0,1,{outline},{shadow},2,{margin_l},{margin_r},{margin_v},1",
+        f"Style: Default,{font_name},{font_size},{primary},&H000000FF,{outline_col},&H64000000,-1,0,0,0,100,100,0,0,1,{outline},{shadow},2,{margin_l},{margin_r},{margin_v},{encoding}",
+        f"Style: Dialogue,{font_name},{font_size},&H00E8E8E8,&H000000FF,{outline_col},&H64000000,0,0,0,0,100,100,0,0,1,{outline},{shadow},2,{margin_l},{margin_r},{margin_v},{encoding}",
     ]
     if glow > 0:
         lines.append(
-            f"Style: Glow,{font_name},{font_size},&H96000000,&H000000FF,&H88000000,&H00000000,-1,0,0,0,100,100,0,0,1,{round(max(3.6, outline + 2.0), 2)},0,2,{margin_l},{margin_r},{margin_v},1"
+            f"Style: Glow,{font_name},{font_size},&H96000000,&H000000FF,&H88000000,&H00000000,-1,0,0,0,100,100,0,0,1,{round(max(3.6, outline + 2.0), 2)},0,2,{margin_l},{margin_r},{margin_v},{encoding}"
         )
     lines.extend(["", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"])
 
@@ -224,7 +276,10 @@ def write_ass(
         raw_text, start, end = str(cue.get("text") or "").strip(), float(cue["start"]), float(cue["end"])
         if not raw_text or end <= start:
             continue
-        wrapped = escape_ass_text(wrap_subtitle_text(raw_text, max_chars, strip_trailing_punct=strip_punct))
+        wrapped_raw = wrap_subtitle_text(raw_text, max_chars, strip_trailing_punct=strip_punct)
+        if rtl:
+            wrapped_raw = _rtl_line_mark(wrapped_raw, force=bool(cfg.get("rtl")))
+        wrapped = escape_ass_text(wrapped_raw)
         style_name = "Dialogue" if cue.get("style") == "dialogue" else "Default"
         s_ts, e_ts = seconds_to_ass_time(start), seconds_to_ass_time(end)
         if glow > 0:

@@ -15,6 +15,7 @@ AUDIO_PATH = SCRIPTS_DIR / "_audio.py"
 JIANYING_PATH = SCRIPTS_DIR / "export_jianying.py"
 
 REQUIRED_AUDIO_HELPERS = (
+    "bgm_duck_level",
     "coalesce_duck_windows",
     "ducking_keyframes",
     "normalize_wav_rms",
