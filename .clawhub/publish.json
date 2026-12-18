@@ -20,7 +20,7 @@
         "**/*"
       ],
       "maintainer": "worldwonderer",
-      "packageDigest": "591e0da01a534c6184e0ededc777ecf51af32b1ff5eca216ebb975bb9fa95295",
+      "packageDigest": "7c1b060e13e2f041bed7251f1d452d557fa0b5b7bf7374af435a4c0c5d7b5f48",
       "path": "skills/video-recap",
       "publisher": "worldwonderer",
       "rebuildOn": [],
@@ -41,7 +41,7 @@
         "ffmpeg",
         "content-creation"
       ],
-      "version": "2.3.0"
+      "version": "2.4.0"
     },
     {
       "catalogMigration": true,
@@ -57,7 +57,7 @@
         "**/*"
       ],
       "maintainer": "worldwonderer",
-      "packageDigest": "9d40829edf97f39b6782663dc230a4283907c6d3512fa95c368dbf5bb9168637",
+      "packageDigest": "89c76e33ce46943523558aa9ddd77ecffd761da2cf71cf92fdfd5e5eca186d80",
       "path": "skills/video-reference",
       "publisher": "worldwonderer",
       "rebuildOn": [],
@@ -78,7 +78,7 @@
         "ffmpeg",
         "content-creation"
       ],
-      "version": "2.0.0"
+      "version": "2.1.0"
     }
   ]
 }

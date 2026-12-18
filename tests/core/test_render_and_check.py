@@ -507,6 +507,7 @@ def test_render_bgm_stays_flat_without_explicit_bgm_under_narration(
     assert any("volume=0.2500" in fc and "eval=frame" not in fc for fc in captured_fc)
 
 
+@pytest.mark.usefixtures("synthetic_media")
 def test_render_cover_focus_centers_subject_pixel_instead_of_edge_travel(tmp_path: Path) -> None:
     """With focus=[0.25, 0.5] on 16:9 -> 9:16 cover, a marker at x=0.25*W lands near output horizontal center (0.5*ow)."""
     src = tmp_path / "wide_marker.mp4"

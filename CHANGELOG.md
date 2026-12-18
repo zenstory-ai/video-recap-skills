@@ -12,6 +12,10 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- **片尾平滑收束淡出**：`timeline.json` 新增 `end_fade_s` 与 `render.py --end-fade`，支持全片片尾音画淡出且绝不压暗或压低最后一句人声（分块渲染同步支持）。
+- **RTL 语种 ASS 字幕兼容**：`_subtitles.py` 自动或按配置（`rtl` / `language` / `encoding`）输出 `Encoding=-1`，补齐 RTL 整词换行与阿拉伯标点处理。
+- **逐镜 `focus` 与横转竖预检**：`plan.py` 支持单镜头/单条 `focus` 透传与同源删停顿跳接构图一致性检查；`frames.py` 新增 `--aspect` / `--focus` 竖屏裁切预览。
+- **交付自检与字幕偏移核验**：`plan.py qa` 与 `check.py --inspect-dir` 新增片头/片尾 3 秒及旁白抽帧图；`plan.py` 切原声时核验外挂/多语字幕整体提前或滞后偏移；`check.py --promo` 核对 `PROMO.md` 引句/时间戳与成片 `timeline.json` 一致性。
 - **长篇结尾钩子**：`long-form-script.md` 大纲新增只讲到中途（如前几集）时的结尾写法：先收住最后一场，再用 1–3 句抛出前文已埋下、未解决的具体悬念，不编后续剧情、不用套话。
 - **长篇配乐与响度**：`long-form.md` 新增第 5 节：原片自带配乐先用人声分离工具分出对白轨再作原声；解说与原声同响度；BGM 全片连续、原声段与旁白下都不压低，比人声低约 18 dB。
 - `recap.narration_gain`：`plan.py voice` 把它写进每句旁白的 `gain`，整体调旁白响度与原声对齐。
@@ -24,10 +28,16 @@ All notable changes to this project are documented here.
 
 ### Changed
 
+- **BGM 默认恒定垫底**：`render.py` / `_audio.py` 改为默认不随旁白停顿反复 ducking（仅显式配置低于 `gain` 的 `duck.under_narration` 时压低），消除短片配乐忽大忽小。
+- **解说换气留白与防机械减速**：`plan.py` 放宽句间换气至约 `0.32s`（转折/换场约 `0.48s`），默认最低画面倍率收紧至 `0.90x`（需显式 `slow: true` 才放宽到 `0.75x`，低于 `0.95x` 提示避开说话/眨眼特写）。
+- **横转竖 `focus` 主体居中映射**：`_common.py` 将 `cover` 裁切改为以 `focus` 坐标为中心对齐目标画幅再夹紧边界，避免边缘行程误解导致人物偏心。
+- **剪辑方法论与参考拆片升级**：`editorial-craft.md`、`long-form-script.md`、`video-reference/SKILL.md` 将“每秒剧情推进信息密度、前 3 秒冲突、结尾兑现”置于机械切点密度之前，并平衡长篇旁白的克制与悬念趣味。
 - 通读改稿清单补充：长定语开头改成先说人再说事、旁白开头不重复刚听完的原声词组；`plan.py qa` 达标判断补「画面是这个小句那一刻，不是下半句的画面」。
 - `plan.py build` 新增提示：同源原声段重叠（含钩子原声在正文重放）、旁白字数不在 8–40；原声段之间的重叠不再在画面复用里重复报；「画面出了窗口」放宽为离窗口超过 45 秒才提示（同场放宽的候选属正常选择）。
 
 ### Fixed
+
+- `_subtitles.py` 的 `parse_srt` 兼容时间戳与正文间存在空行、省略毫秒以及 WebVTT `NOTE`/`STYLE`/`REGION` 块与 cue 标识。
 
 - `export_jianying.py` 按镜头 `speed` 和整帧时长排视频片段（与 `render.py` 同一套时间线），放慢的镜头写入剪映变速素材；此前放慢镜头在草稿里偏短，后面的画面整体前移，与旁白、字幕逐步错位。
 
@@ -58,6 +68,8 @@ All notable changes to this project are documented here.
 - **死代码与重复测试**：清理 `export_jianying.py` 不可达的本地闪避兜底（统一复用 `_audio.ducking_keyframes`）与未用字段、`_common.color_tag_filter` / `sanitize_error` 别名、`_subtitles.write_srt(max_chars=…)`、`frames.py` 恒假 `labeled_ok`、`library.py` 冗余密钥键名、各模块无引用 `__all__` 项，以及失效/重复测试（`test_mimo_client_safety.py`、`test_guohuo_example.py`、v0.7 夹具与退役名字断言）。
 
 ### Fixed
+
+- `_subtitles.py` 的 `parse_srt` 兼容时间戳与正文间存在空行、省略毫秒以及 WebVTT `NOTE`/`STYLE`/`REGION` 块与 cue 标识。
 
 - **长片渲染与 FFmpeg 9.x 兼容**：恢复 `render.py` 成片、纯音频与响度重编码输出的 `-map_metadata -1 -map_chapters -1`（防止继承源视频标题/注释/章节）；恢复按行为探测 `-filter_complex` 文件选项，支持时自动使用 `-/filter_complex` 以兼容 FFmpeg 9.x 与超 4096 字节长滤镜图；`_audio.ducking_filters` 将超长人声闪避窗口按每 40 段串联拆分，避免 100+ 旁白时触发 FFmpeg 表达式解析上限。
 - **整帧时间游标与音画量化一致性**：时间游标按整帧累加且原声音频按同一整帧时长裁切，`timeline_video_spans` 与 `render.py` 在省略 `canvas.fps` 时统一继承首源帧率、纯色底板时长与量化帧数一致，消除长片音画/旁白逐段漂移与尾帧截断；分批渲染路径同步补齐跨批无缝衔接淡入淡出、全静音轨 `loudnorm` 判定、原路径相对文件名拼接与预检告警透传。
@@ -94,6 +106,8 @@ All notable changes to this project are documented here.
 
 ### Fixed
 
+- `_subtitles.py` 的 `parse_srt` 兼容时间戳与正文间存在空行、省略毫秒以及 WebVTT `NOTE`/`STYLE`/`REGION` 块与 cue 标识。
+
 - **实片 dogfood 与发版逐模块审计修复**：修正 `_common.py::parse_fps("24")` 误吸附 `24000/1001` 及奇数宽高被提前抹平导致 `check.py` 漏检的问题；修复 `render.py --range` 被尾部 `-t` 覆盖、含单引号路径的 ASS 滤镜转义、全静音视频轨加旁白/BGM 时的 `anullsrc` 悬空端口崩溃与极短片段负 `t_out`；修复 `tts.py` 对 Fish 流式 WAV 头（`0`/`0xFFFFFFFF`）的误拒、`--measure-only` 跨目录/空文本处理、无 `ffmpeg` 环境透传合规 PCM16 WAV 及 `say`/`espeak-ng` 缺 `--` 选项分隔符；修复 Windows 下 `packaging.py` 调用 `npx.cmd` 与 `packaging.py`/`export_jianying.py` 子进程显式 UTF-8 解码、`export_jianying.py` 越界非循环 BGM 零时长段、`_subtitles.py` 省略小时的 WebVTT 时间码以及 `check.py` 对 `"audio": null` 的容错。
 
 ### Security
@@ -114,6 +128,8 @@ All notable changes to this project are documented here.
 - **去黑话精修技能与参考手册、放宽语境依赖型校验门禁、分离宣发备忘 `promo_copy.json` 并统一中文化动态简报。** ① 校验分层：将 `narration_lint.py` 中受粗粒度 ASR 窗口或题材语境制约的 `unsafe_source_release`、`weak_cold_open_silence`、`excessive_dead_air`、`generic_character_label` 由阻断错误降级为非阻断 `warning`（同步在 `audio_mix.py` 恢复 3s 内无锚点时的 `bounded_release` 平滑回升，避免 15s 粗窗 ASR 下在原声开口前收口让位被误拦），放行普通因果连接词（`这说明`/`这意味着`/`这证明了`），按词折算英文长度，并在预检、TTS 与字幕三处统一保留 `(FBI)` 等正文圆括号、同步剥离闭集语气提示词；`shot_review.py` 绑定剪辑计划时用精确 `frame_count` 定位拼接点，仅对拼接点附近的 `<= 0.20s` 残帧做硬阻断，单段原片内部闪光/雷电记为 `SOURCE_INTERNAL_FLASH_ADVISORY`；`cut.py` 支持在 `clip_plan.json` 中声明 `"allow_overlap": true` 以放行冷开场前置高潮等同源片段复用，并将跳过的过短片段记入 `qc.warnings`（`clip_too_short_skipped`）；`packaging_studio.py` 按加权字宽（含副文案）对 `16–26` 字宽的花字自动缩字号并记 `packaging_callout_compact_scaled` 提示（超过 `26` 字宽才阻断），缺少 Pillow 时在 `visual_qc.json` 记录 `packaging_text_renderer_unavailable` 告警；`video-reference` 的 `reference_check.py` 将 `method` 与 `source_facts` 重合及五大维度未全覆盖均改为非阻断 `warning`。② 消除契约冲突与形式负担：`work_dir/packaging_plan.json` 专用于画布视觉包装（`video-recap.packaging_plan.v1`），平台发布标题与封面看点备忘迁至 `work_dir/promo_copy.json`（同步接入 `recap_inspect.py`、审片台展示及 `assemble.py` 封面抽帧秒数优先级）；`CREATE` 新创任务仅在方向确有分歧或用户要求比选时列 2–3 套候选方案，`clip_plan.json`（含 `examples/guohuo-60s/`）的 `reason` 统一采用自然中文短句。③ 统一中文化与对齐参考文档：动态生成的 `agent_narration_brief.md`（去除重复注入的背景调研全文）、`storyboard_manifest.json` 提示、`narration_lint.json` / `final_qc.json` 诊断消息与 `tools/measure_subtitle.py` 全面中文化，并根据 `tts_provider` 按需展示 `emotion` 字段；将原英文 `audio-routing.md` 并入中文 `audio-modes.md`，中文化 `config-playbook.md` 并校准 `--subtitle-y-top/bot`、`SUBTITLE_MASK_OPACITY`、`original_subtitles.json`、`sfx_plan.json` 与 `cover.jpg` 的契约说明。
 
 ### Fixed
+
+- `_subtitles.py` 的 `parse_srt` 兼容时间戳与正文间存在空行、省略毫秒以及 WebVTT `NOTE`/`STYLE`/`REGION` 块与 cue 标识。
 
 - **修复实片制作中暴露的原声短台词误吞、ASR 等距切词、同帧重复 VLM 调用与 macOS `ffmpeg-full` 探测问题。** ① 声画让口保护：`briefing/timeline.py` 在单源与多源 `cut` 模式下将 `acoustic_pauses` 同步重映射至 `speech_boundary_anchors_output.json`；`audio_mix.py` 在旁白结束点已处于实测静音/声学停顿内或与后续锚点隔着 `>= 0.35s` 实测静音段时不再延长压低保持窗口，避免把紧随旁白之后新开口的原片短台词（如“救我！”）误判为残句尾巴吞掉。② 理解效率与精度：`asr.py` 基于标准库 `wave` 包络在 `[0.6x, 1.2x]` 分窗范围内搜索局部声学谷值切分长音频并裁剪 `<= -35 dBFS` 纯静音边缘（非标准 WAV 自动回退等距网格，`asr` 缓存 `schema_version` 升至 `2`），避免等距 15 秒硬切把台词劈成两半；`vlm.py` 对落入同一抽帧元组 `tuple(scene_frames)` 的极短场景合并复用单次 VLM 请求；`briefing/builder.py` 自动汇总 VLM 观察到的源片内嵌硬字幕（专有名词互校、防叠字遮罩、封面避字）与片尾演职员表/预告时间区间提示。③ 环境探测：`lib.py` 在 macOS 默认 Homebrew `ffmpeg` 缺少 `libass` 时自动探测同前缀 `opt/ffmpeg-full/bin/ffmpeg`，确认进程可正常启动且含 `subtitles` 滤镜后自动前置至 `PATH`，动态库损坏时安全回退并在 `doctor.py` 给出重装提示。
 - **修复多处校验误杀、运行期边界与跨平台测试隔离问题。** ① 理解与脚本校验：`detect.py` 兼容 `silencedetect` 负起点（如 `-0.0013`）、为句末锚点检测增加动态超时保护，并在支持非小数点英文句号 `.` 的同时排除 `...` 省略号与 `Dr.`/`Mr.` 缩写；`asr.py` 保留不足 1 秒的尾部音频切片；`briefing/timeline.py` 避免将时长表述误改写为时间戳，在源片已实测 ASR（含 `--use-materials` 素材库恢复）且剪后片段无对白时标记 `speech_absent: true`（同时在恢复时清理残留 `asr_timing_evidence.json`、续跑时自动补建缺失的 `speech_boundary_anchors_output.json`），消除纯动作/配乐片段误报 `source_sentence_anchors_unavailable`；`storyboard.py` 对剪后长视频全片均匀抽样生成故事板。② 剪辑、配音、合成与拆片：修复 `sentence_boundaries.py` 在无缝紧贴连续切片上的吸附重叠与重句跳切；修复 FFmpeg 单引号滤镜路径在含 `'` 目录下的转义报错；`tts_audio.py` 兼容 8/16/24/32-bit PCM 与 32/64-bit IEEE float WAV（含 `NaN` 与声道帧对齐保护）；`packaging_studio.py` 按真实参与烧录的字幕区间判定碰撞并让 `slot: "auto"` 避让字幕安全区，修复不烧录字幕时的误报、顶栏/副标题溢出与重取景画布下的 `--subtitle-y-top/bot` 坐标越界；`assemble.py` 补传横屏 `.srt` 画布；`sfx_mix.py` 改为局部活跃区间混音（消除长片高内存与耗时）且在 `cut` 模式下不回退原片时钟；`cut_cli.py` 与 `final_qc.py` 完善 `shot_review.json` 媒体身份与参数缓存校验；审片台限制 `run_state` 仅校验运行清单文件以兼容大体积理解产物，补齐 `#RRGGBBAA` 颜色与 emoji 搜索高亮偏移修正；`video-reference` 补传 `:stream_side_data=rotation` 修复现代竖屏视频旋转探测、钳制复核窗口右边界，并补齐 `R8` 对 `_TARGET_OBJECTS` 键名、`applies_to[]` 枚举值、短英文角色名与 `"9:16"` 画幅比的豁免。
@@ -149,6 +165,8 @@ All notable changes to this project are documented here.
 
 ### Fixed
 
+- `_subtitles.py` 的 `parse_srt` 兼容时间戳与正文间存在空行、省略毫秒以及 WebVTT `NOTE`/`STYLE`/`REGION` 块与 cue 标识。
+
 - **`--use-materials` 保留本地较新的 `background_research.json` 并刷新创作简报。** 素材库条目缺少调研文件或比 `work_dir` 内已有文件更旧时不覆盖，单视频与多视频恢复后均用当前调研文件运行 `understand.py --brief-only` 重建 `agent_narration_brief.md`。
 - **`--allow-partial-tts` 缺段成片写入 `final_qc.json` 警告，`TTS_TIMEOUT` 覆盖默认 MiMo TTS。** 缺段成片现在记录 `metadata.warnings`（`partial_tts`），交付时必须转告用户；`TTS_TIMEOUT` 对默认 MiMo TTS 同样生效。
 - **看板与状态检查准确识别暂停点，`recap.py --doctor` 给出明确指引。** 剪辑台“等你”列表不再误列已完成的 `source-mix`、多视频子目录与素材库 `artifacts` 目录；`recap_inspect state` 在 `cut` 第一阶段准确报 `clip_plan.json`；`recap.py --doctor` 直接提示改用 `doctor.py`。
@@ -165,6 +183,8 @@ All notable changes to this project are documented here.
 - **video-script 与 video-voiceover 的 SKILL.md 写明每条远程调用发什么、发给谁、怎样关闭。** video-script 新增 §2：`review.py` 是唯一联网的脚本，只把旁白全文、选定时间段内的画面描述与对白转写文字、背景资料和策划文件摘录发到 MiMo chat 接口（不发视频、帧图片或音频），单独使用时只在显式执行时运行，编排时用 `--no-review-narration` / `REVIEW_NARRATION=0` 关闭；`validate.py` 与 lint 只在本地运行。video-voiceover 新增 §2 逐路径列出 MiMo TTS、`--voice-ref` 克隆、Fish Audio、自托管 IndexTTS 与 dub 各自收到的内容，新增 §8 说明 dub 是实验功能、如何触发与权利要求。两份文档其后的章节号各顺延一号。
 
 ### Fixed
+
+- `_subtitles.py` 的 `parse_srt` 兼容时间戳与正文间存在空行、省略毫秒以及 WebVTT `NOTE`/`STYLE`/`REGION` 块与 cue 标识。
 
 - **没有 `MIMO_API_KEY` 时 `review.py` 不再把稿件发出去。** 以前缺 key 也会把旁白与证据 POST 到 MiMo，再因 401 失败；现在在构造请求前退出，不写评审产物。编排入口的建议型评审照旧失败不阻断。
 
@@ -232,6 +252,8 @@ full 模式下超预算的解说稿和任何模式下未按 `start` 排序的解
 - **`shot_review.py` 删除三个未写进文档的召回参数。** `--max-short-seconds` / `--dense-window-seconds` / `--min-dense-cuts` 传入即报错；召回规则固定为 1 秒短镜、2 秒内 4 个切点；`--max-short-frames`、`--threshold`、`--roi`、`--plan` 不变。
 
 ### Fixed
+
+- `_subtitles.py` 的 `parse_srt` 兼容时间戳与正文间存在空行、省略毫秒以及 WebVTT `NOTE`/`STYLE`/`REGION` 块与 cue 标识。
 
 - **删掉或插入一段旁白不再让后面所有段重新合成、重新计费。** voiceover 的段缓存以前按段序号（连同时间窗）记键，按 `no_safe_fit` 的建议删掉一段后，其后每段序号都变了，全部重新请求 TTS。现在缓存按内容寻址（文本、实际发给供应商的语气请求，以及供应商/模型/声线等设置），存在 `tts_segments/cache/`，`narr_NNN.wav` 改为指向缓存的硬链接（不支持硬链接的文件系统上为副本），`tts_meta.json` 与 assemble 读取的路径不变；只有内容或发给供应商的请求变了的段才重新合成。语气请求按供应商实际收到的内容记：MiMo 是那句自然语言指令，名义语速只在 ≥+6% 或 ≤-3% 时改变措辞，所以删段让某段从 +5% 变成倒数第二段的 -2% 时不再重新合成，复用的段按新位置的语速记 `tts_rate_offset`；Fish Audio 是数值 speed（语速变了就重合成，音高和情绪它不接收，不进键）。批准稿严格模式下，复用的段如果被挪进放不下的时间窗，照样在 TTS 阶段失败，不再为此重新合成。旧版的 `narr_NNN.wav.cache.json` 不再读取，该段重新合成时删除。
 - **TTS 幻读按失败重试，不再写进段缓存。** MiMo TTS 偶尔读完原稿后再编一段话（35 字的句子返回 18.1 秒，正常 8.2–8.6 秒）；以前这段音频会进段缓存，时间窗够宽时编出来的话会进成片，否则 assemble 报 `no_safe_fit`。现在段音频超过按 `TTS_MIN_SPEECH_RATE`（默认 2.5 字/秒；半角/全角数字逐个计、`%` 按“百分之”计 3 字）读完全文再加停顿与首尾静音的上限，就按失败重试、不写缓存；重试用尽则该段失败，报错写明时长与上限，并把最后一次被拒的音频留在 `tts_segments/narr_NNN.rejected.wav` 供试听。dub 的 voiceclone 台词走同一道检查（被拒的留在 `dub_tts/line_NNN_raw.rejected.wav`）。旧缓存里的这类 WAV 重跑时重新合成，按 `no_safe_fit` 缩稿后的重跑不再复用同一段坏音频。`TTS_MIN_SPEECH_RATE=0` 关闭。
@@ -324,6 +346,8 @@ full 模式下超预算的解说稿和任何模式下未按 `start` 排序的解
 
 ### Fixed
 
+- `_subtitles.py` 的 `parse_srt` 兼容时间戳与正文间存在空行、省略毫秒以及 WebVTT `NOTE`/`STYLE`/`REGION` 块与 cue 标识。
+
 - **brief 永远拒收 `asr_clean.json` / 曾拒收 `understanding_index.json`。** `brief_context.py` 手抄的清洗 prompt 与 `consolidate.py` 漂移后指纹永不匹配；消费方不再重算生产方的 `prompt_md5`，只核对 `source_md5` 与 `model`。
 - **`recap_inspect.py state` 单源 cut 的来源总是 `unknown`。** 它读取的 `source_video_fingerprint` 从未被 video-cut 写出；改读 sidecar 实际记录的 `source_fingerprints`。
 - **显式混音路径的 `assembly_manifest.json` 被第二次写入覆盖为 `audio_mix_binding: null`。** 删除 try 块外重复的 manifest 构建，最终 MP4 也少哈希四次。
@@ -351,6 +375,8 @@ full 模式下超预算的解说稿和任何模式下未按 `start` 排序的解
 - **仓库迁移到 `zenstory-ai` namespace。** 文档、marketplace 与安装指引中的地址改为 `zenstory-ai/video-recap-skills`；按旧地址安装的用户需要重新指向新仓库。
 
 ### Fixed
+
+- `_subtitles.py` 的 `parse_srt` 兼容时间戳与正文间存在空行、省略毫秒以及 WebVTT `NOTE`/`STYLE`/`REGION` 块与 cue 标识。
 
 - **`narration.json` 的 `visual_overlays` 现在会被 lint 校验。** 此前它是唯一没有校验器覆盖的 agent 手写字段：缺 `type` / `text` 的 overlay 能通过 lint，却让 recap 编排器在 TTS 跑完之后才以 `KeyError` 崩溃。校验前移到 TTS 之前，崩溃变成可读的 lint error。
 - **静音 TTS 块不再中断配音。** 零帧 WAV 会原样透传并返回中性的响度元数据，不再因除以零样本数而抛 `ZeroDivisionError`。
@@ -567,6 +593,8 @@ between them at full volume, and the burned-in subtitle band no longer compresse
 
 ### Fixed
 
+- `_subtitles.py` 的 `parse_srt` 兼容时间戳与正文间存在空行、省略毫秒以及 WebVTT `NOTE`/`STYLE`/`REGION` 块与 cue 标识。
+
 - **Blocks are no longer truncated by the speed-up.** `voiceover` sized a segment's text against
   the raw TTS duration, ignoring the `narration_speed` (1.3×) atempo that assemble applies before
   placement — so a correctly-budgeted block was clipped into a fragment. The truncation budget now
@@ -606,6 +634,8 @@ recap feels like a recap, not captions over a clip.
 - **`duck_bridge_seconds`** config knob (env `DUCK_BRIDGE_SECONDS`).
 
 ### Fixed
+
+- `_subtitles.py` 的 `parse_srt` 兼容时间戳与正文间存在空行、省略毫秒以及 WebVTT `NOTE`/`STYLE`/`REGION` 块与 cue 标识。
 
 - **Long-video understanding rides out MiMo cluster rate limits.** A full episode fans out
   into ~90 ASR + ~185 VLM calls; the MiMo endpoints now retry up to 10× with a 60s backoff
