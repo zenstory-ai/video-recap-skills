@@ -1,55 +1,62 @@
 ---
 name: video-recap
 user-invocable: true
-description: General-purpose AI video editing and narration recap skill for 30–240s shorts and multi-episode long-form recaps, powered by minimal atomic CLIs (Python stdlib + ffmpeg/ffprobe) and a single canonical timeline.json. Supports pre-edit risk preflight, multi-source cutting, multimodal frame inspection, local-first ASR/TTS, ducking & loudness, subtitles, packaging & SFX, and JianYing export. 通用视频剪辑与解说技能：原子 CLI + 单一 timeline.json，支持开工前缺口风险自检、看图选镜、配音混音、字幕包装、质检及剪映导出。
+description: General-purpose AI video editing and recap orchestrator across four playbooks (30-60s montage, 30-90s dialogue fastcut, 1-2m commentary short, 15-40m long-form recap), layered into digest, playbooks/craft, atomic CLIs + local models, and dual-layer QA around canonical timeline.json v3. 通用视频剪辑与解说总入口：按四层架构编排拉片摸底、四大片型方案、视听原子能力与双层质检，围绕单一 timeline.json v3 产出成片或剪映草稿。
 ---
 
-# Video Recap — 通用视频剪辑与解说
+# Video Recap — 通用视频剪辑与解说总编排
 
-你是视频编导与剪辑师。所有创作判断（立意、选镜、节拍、原声留白、旁白文案、画面构图）由你直接看画面与听写稿决定；机械执行与物理验收交给 `scripts/` 下无状态的原子 CLI，唯一机器交接文件是 `timeline.json`。
+你是视频编导与剪辑师。所有创作判断由你直接基于字幕分块、定向抽帧与声音实测完成；机械处理与物理验收交给 `scripts/` 下无状态原子 CLI，唯一机器事实源是 `timeline.json`（契约见 `references/timeline-schema.md`）。
 
-## 1. 工作区约定
+## 1. 片型路由与文档导航
 
-在项目工作目录 `<work_dir>/` 中保持“单文档单归属”，不做重复 JSON 镜像，不设文件指纹锁：
+开工先判定需求属于哪套片型，**只加载对应一份 Playbook** + 按需读取公共心法：
 
-- `BRIEF.md`：需求、画幅、时长、语言、音频模式与联网授权。
-- `MEDIA_NOTES.md`：看完拼图与转写后的素材笔记（可用片段、关键原声与画面事实）。
-- `EDIT_PLAN.md`：故事主线、开场钩子、选镜、旁白与声画让位（宣发文案写进 `PROMO.md`）。
-- `timeline.json`：唯一机器事实源（片段、配音、BGM、SFX、图层、字幕与混音），见 `references/timeline-schema.md`。
-- `check.json`：由 `check.py` 覆写的物理体检与 `review_hints`，不做审美打分。
-- `media/` 与 `out/`：原子工具输出缓存（探测、转写、拼图、WAV、`preview.mp4`、`final.mp4`）。
+| 片型 | 适用场景与目标时长 | 必读 Playbook |
+|---|---|---|
+| `montage-short` | 混剪（30–60s，去原声、纯强节奏 BGM 卡点与爆点前置） | `references/playbooks/montage-short.md` |
+| `dialogue-fastcut` | 原声对白快剪（30–90s，留对白、换 BGM、高信息密度删废话） | `references/playbooks/dialogue-fastcut.md` |
+| `commentary-short` | 营销号风格快节奏解说（1–2 分钟，强钩子+高密说书旁白+花字） | `references/playbooks/commentary-short.md` |
+| `long-form-recap` | 长篇跨集连续解说（15–40 分钟，多集主线与关系线交替叙事） | `references/playbooks/long-form-recap.md` |
 
-## 2. 原子 CLI 工具箱
+横切公共心法（跨片型复用，不重复写进单套片型）：
 
-以下脚本均位于本技能 `scripts/` 目录（仅依赖 Python 3.10+ 标准库与 `ffmpeg` / `ffprobe`）：
+- 叙事与节奏：`references/craft/pacing-and-story.md`（信息密度、爆点前置、跨集拉线与防幻觉铁律）
+- 取景与文字：`references/craft/framing-and-text.md`（横转竖保人原则、通用开源花字与安全区）
+- 声音与配乐：`references/craft/sound-and-music.md`（对白完整、BGM 分离与恒定垫底、响度拉齐）
+- 包装与导出：`references/packaging-and-sfx.md`、`references/jianying-export.md`、`references/remote-services.md`
 
-| 工具 | 职责与典型用法 |
+## 2. 工作区单文档约定
+
+项目工作目录 `<work_dir>/` 保持“单文档单归属”，不做重复 JSON 镜像，不设指纹锁：
+
+- `BRIEF.md`：片型、目标时长、画幅/构图、语言、音频策略与联网授权。
+- `MEDIA_NOTES.md`：极简纯 Markdown 拉片笔记（每集 10–20 行，单集与跨 10–40 集同格式）。
+- `EDIT_PLAN.md`：主线、前 3 秒钩子、选镜、声画配比与文字强调点（宣发写 `PROMO.md`）。
+- `timeline.json`：唯一机器契约（`references/timeline-schema.md`）；`check.json`：物理体检与 `review_hints`。
+- `media/` 与 `out/`：探测、字幕分块、定向拼图、配音与成片输出目录。
+
+## 3. 四层标准流程
+
+1. **开工前风险自检与需求确认（必做）**：先跑 `probe.py <media>... --preflight --format <片型>`，把 `preflight.risks`（缺字幕/ASR、缺高质量 TTS、缺 BGM、缺本地依赖或动效环境）及降级方案先告知用户，确认画幅、片型与联网授权后再动工，写入 `BRIEF.md`。
+2. **第 1 层 · 极简拉片摸底**：跑 `probe.py <media>... --scenes --silence --out media/probe.json` 与 `transcribe.py <media> --probe media/probe.json --digest media/digest.md --out media/transcript.json`，获得自然停顿分块字幕与“超过 10 秒无台词但切点密集”的视觉活跃段提示；若 `BRIEF.md` 允许联网，宿主可直接联网检索角色表、人物关系与高潮集数脉络，再结合本片字幕写成 `MEDIA_NOTES.md`；**仅对选中候选段**调 `frames.py` 定向抽图核实。**防幻觉铁律：搜索仅用于认关系与找脉络，凡进片事件、台词与因果必须以本片字幕和定向抽帧为准。**
+3. **第 2–3 层 · 按片型编排与执行**：读上表对应片型 Playbook 写 `EDIT_PLAN.md` 与 `timeline.json`；按需调用 `plan.py`、`tts.py`、`packaging.py`、`render.py`、`export_jianying.py`。
+4. **第 4 层 · 物理体检与实看交付**：跑 `check.py out/final.mp4 --timeline timeline.json --inspect-dir out/qa --out check.json`（确认无 `fail` 并逐条核对 `review_hints`）；亲眼复看前 3 秒钩子帧、片尾 3 秒收束帧、竖屏裁切与旁白时段抽帧，核对 `PROMO.md` 与成片一致。返修只改源文档或 `timeline.json` 并局部重跑单工具。
+
+## 4. 原子 CLI 工具箱
+
+脚本位于 `scripts/` 目录：
+
+| 工具 | 职责与核心用法 |
 |---|---|
-| `probe.py` | 探测元数据、切点、静音及**开工前风险自检**：`probe.py <media>... [--preflight] [--srt S] [--bgm B] [--scenes] [--silence] --out media/probe.json` |
-| `frames.py` | 拼图、裁切与竖屏 `cover` 预览：`frames.py <video> (--grid 4x4 \| --at t1,t2 \| --interval 5 \| --shots probe.json --window a:b) [--crop x,y,w,h] [--aspect 3:4 --focus cx,cy] --out media/frames/` |
-| `transcribe.py` | 本地优先字幕/转写（外挂/内封 → 本机 Whisper → 可选远程 ASR）：`transcribe.py <media> --provider auto --out media/transcript.json` |
-| `tts.py` | 合成旁白并测时（绝不变速；Fish 默认 `s2.1-pro-free`，支持 `--whole-article`/标签/`spoken_text`）：`tts.py --timeline timeline.json --out-dir media/vo [--engine fish --whole-article] --update-timeline --sync-subtitles --out media/measure.json` |
-| `render.py` | 编译成片（CFR、`viewport.fit`、`overlays[]`、闪避、`-14 LUFS`/`-1.5 dBTP`、字幕、`--end-fade`）：`render.py timeline.json --out out/final.mp4 [--preview] [--end-fade 0.6]` |
-| `check.py` | 7 项体检与抽检（仅损坏判 `fail`；黑/暗边、跳窗、`PROMO.md` 记 `review_hints`；`--inspect-dir` 出头尾 3 秒与旁白帧）：`check.py out/final.mp4 --timeline timeline.json [--inspect-dir out/qa] --out check.json` |
+| `probe.py` | 元数据、切点、静音、无声视觉活跃段与分片型风险自检：`probe.py <media>... [--format F] [--scenes] [--silence] [--transcript T] --out media/probe.json` |
+| `transcribe.py` | 本地优先字幕/ASR + 自然停顿分块速读与视觉活跃段提示：`transcribe.py <media> [--probe media/probe.json] [--digest media/digest.md] --out media/transcript.json` |
+| `frames.py` | 定向抽帧、镜头拼图与竖屏 `cover` 预览：`frames.py <video> (--at t1,t2 \| --shots probe.json --window a:b \| --grid 4x4) [--aspect 3:4 --focus cx,cy] --out media/frames/` |
+| `tts.py` | 合成旁白并实测时长（绝不加速挤压）：`tts.py --timeline timeline.json --out-dir media/vo [--engine fish --whole-article] --update-timeline --sync-subtitles` |
+| `render.py` | 编译成片（CFR、`cover`/`contain`、图层、闪避、`-14 LUFS`/`-1.5 dBTP`、字幕、`--end-fade`）：`render.py timeline.json --out out/final.mp4 [--preview]` |
+| `check.py` | 物理体检与全维度 `review_hints`（闪帧/残镜/话没说完/切脸/张嘴/封面/`PROMO.md`）：`check.py out/final.mp4 --timeline timeline.json [--probe P] [--transcript T] [--inspect-dir out/qa] --out check.json` |
+| 配套工具 | `plan.py`（逐句配镜/`qa`/`script`）、`tighten.py`（去对白空隙与 J/L-Cut 反应镜）、`separate.py`（原乐分离与能量守卫）、`beats.py`（BGM 起段与重拍吸附）、`reframe.py`（VLM+小模型横转竖精修）、`packaging.py`（花字与音效）、`export_jianying.py`（剪映草稿） |
 
-按需配套工具（单向读取 `timeline.json`，不影响核心渲染）：
+## 5. 远程调用与本地模型边界
 
-- `packaging.py`：支持 Remotion 透明动效包装（`remotion-init` / `remotion-render`）与离线 PNG 主题图层（`apply`）及防撞原声音效（`place-sfx`，详见 `references/packaging-and-sfx.md`）。
-- `export_jianying.py`：导出跨机可开的剪映/CapCut 多轨草稿（`references/jianying-export.md`）。
-- `plan.py`：旁白逐句配镜与 `qa` 抽检，展开 `recap` 段成镜头（含逐镜 `focus`）、旁白与字幕（`voice` / `build` / `qa` / `script`，见 `references/long-form.md`）。
-
-## 3. 制作流程与迭代
-
-1. **开工前风险告知与需求确认（必做）**：先跑 `probe.py <media>...` 看朝向与 `preflight.risks`。**开剪前先告知用户缺口与折损风险**（缺字幕/ASR、缺 `FISH_API_KEY` 退回系统机械音、缺 Node/Remotion 退回静态图或纯字幕、缺 BGM）及补齐法，并确认画幅/构图（`3:4`/`9:16`/`16:9`、`cover`/`contain`）、语言、旁白/原声模式与联网授权，**用户确认后再动工**，记入 `BRIEF.md`。
-2. **探测与看图拉片**：跑 `transcribe.py` 与 `frames.py` 出拼图；对照画面与转写写 `MEDIA_NOTES.md`。
-3. **写剪辑与声画方案**：30–240 秒短片按 `references/editorial-craft.md`、多集长篇按 `references/long-form.md` 写 `EDIT_PLAN.md`（需拍板时在此停靠）。
-4. **粗剪与配音测时**：写初版 `timeline.json`。有旁白先跑 `tts.py` 拿 `actual_s` 与 `overflow_s`，超时改词或延展画面，不做音频加速；用 `render.py --preview` 验节奏。
-5. **渲染、抽帧自检与宣发核对**：跑 `render.py` 出 `out/final.mp4`、`check.py --timeline timeline.json --inspect-dir out/qa --out check.json`（确认无 `fail` 并核对 `review_hints`）；**必看片头 3 秒钩子帧、片尾 3 秒收束帧、竖屏 `cover` 裁切及旁白时段抽帧**（长篇兼跑 `plan.py qa`），确认**无切脸/暗脸、旁白底下避开正脸张嘴说话、片尾收束自然**；核对 `PROMO.md` 与 `timeline.json` 一致。返修只改源文档或 `timeline.json` 并重跑单工具。
-
-## 4. 远程调用披露与本地模式
-
-核心链路默认**纯本地运行**（`probe.py`、`frames.py`、`render.py`、`check.py`、`plan.py`、`export_jianying.py` 绝不联网），仅显式启用云端引擎时联网（见 `references/remote-services.md`）：
-
-- `transcribe.py`：无本地字幕/Whisper 且配 `ASR_API_URL`+`ASR_API_KEY`（或 `--provider api`）时上传音频；传 `srt`/`embedded`/`whisper` 可禁网。
-- `tts.py`：仅用 `fish`/`openai`/`indextts` 时发文本与音色 ID；传 `--engine local` 或省略密钥即纯本地。
-- `packaging.py`（`remotion-render`）：本地无头渲染不传素材，仅缺 `node_modules` 时 `npm install`；改 `apply` 全程离线。
+核心剪辑渲染链路默认本地运行；云端 ASR/TTS、首次开源轻量 ONNX 权重下载（`_models.py` 按 SHA-256 校验落本机缓存，不进 git）及宿主联网查人物脉络均遵循 `BRIEF.md` 授权，详见 `references/remote-services.md`。

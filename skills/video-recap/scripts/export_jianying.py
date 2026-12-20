@@ -49,7 +49,7 @@ _MATERIAL_KEYS = (
 _SEGMENT_RENDER_INDEX = 2
 _TRACK_BANDS = {
     "audio": ("audio", 20_000), "video": ("video", 40_000), "image": ("video", 50_000),
-    "subtitle": ("text", 90_000),
+    "text": ("text", 85_000), "subtitle": ("text", 90_000),
 }
 _DRAFT_PATH_PLACEHOLDER = "##_draftpath_placeholder_0E685133-18CE-45ED-8CB8-2904A212EC80_##"
 
@@ -162,12 +162,19 @@ def _rect_to_jy_clip(rect: dict | None, cw: int, ch: int, iw: int, ih: int) -> d
             "scale": {"x": sx, "y": sy}, "transform": {"x": tx, "y": ty}}
 
 
-def _text_payload(text: str) -> dict:
+def _hex_rgb_floats(color: str | None) -> list[float]:
+    raw = str(color or "").strip().lstrip("#")
+    if len(raw) >= 6:
+        return [round(int(raw[i:i + 2], 16) / 255.0, 4) for i in (0, 2, 4)]
+    return [1.0, 1.0, 1.0]
+
+
+def _text_payload(text: str, *, bold: bool = False, size: float = 8.0, color: str | None = None) -> dict:
     style = _template("text_style")["styles"][0]
     style.update({
-        "fill": {"alpha": 1.0, "content": {"render_type": "solid", "solid": {"alpha": 1.0, "color": [1.0, 1.0, 1.0]}}},
+        "fill": {"alpha": 1.0, "content": {"render_type": "solid", "solid": {"alpha": 1.0, "color": _hex_rgb_floats(color)}}},
         "range": [0, len(text.encode("utf-16-le")) // 2],
-        "size": 8.0, "bold": False, "italic": False, "underline": False, "strokes": [], "use_letter_color": True,
+        "size": float(size), "bold": bool(bold), "italic": False, "underline": False, "strokes": [], "use_letter_color": True,
     })
     content = _template("text_style")
     content.update({"text": text, "styles": [style]})
@@ -249,7 +256,10 @@ def _populate_tracks(ctx: _DraftBuilder, timeline: dict, base_dir: Path | None, 
         muted = str(clip.get("audio", "keep")).lower() == "mute"
         gain = 0.0 if muted else float(clip.get("audio_gain", 1.0))
         v_kfs = [] if muted else _windowed_keyframes(kfs.get("original"), start, start + dur, gain, ctx.new_id)
-        seg = ctx.base_seg(mat_id, us(start), us(dur), 1.0 if v_kfs else gain, v_kfs)
+        ext_audio_ref = clip.get("audio_source")
+        ext_audio_in = clip.get("audio_in")
+        split_audio = not muted and ((ext_audio_ref and ext_audio_ref != clip["source"]) or (ext_audio_in is not None and abs(float(ext_audio_in) - s_in) > 1e-4))
+        seg = ctx.base_seg(mat_id, us(start), us(dur), 0.0 if split_audio else (1.0 if v_kfs else gain), [] if split_audio else v_kfs)
         seg["source_timerange"] = {"start": us(s_in), "duration": us(dur * speed)}
         seg["clip"] = _rect_to_jy_clip(None, ctx.width, ctx.height, w or ctx.width, h or ctx.height)
         if speed != 1.0:
@@ -257,6 +267,15 @@ def _populate_tracks(ctx: _DraftBuilder, timeline: dict, base_dir: Path | None, 
             ctx.materials.setdefault("speeds", []).append({"curve_speed": None, "id": speed_id, "mode": 0, "speed": speed, "type": "speed"})
             seg.update({"speed": speed, "extra_material_refs": [speed_id]})
         ctx.add_seg("video", "video", us(start), us(dur), seg)
+        if split_audio:
+            apath = _resolve_ref(timeline, str(ext_audio_ref or clip["source"]), base_dir)
+            adur_us, _, _ = ctx.probe(apath)
+            amat_id = ctx.new_id()
+            amat = _template("audio")
+            amat.update({"duration": int(adur_us or us(dur)), "id": amat_id, "name": os.path.basename(apath), "path": apath})
+            ctx.materials["audios"].append(amat)
+            ain_s = float(ext_audio_in if ext_audio_in is not None else s_in)
+            ctx.add_audio_seg("dialogue", amat_id, us(start), us(dur), us(ain_s), 1.0 if v_kfs else gain, v_kfs)
 
     audio = timeline.get("audio") or {}
     for role, default_gain in (("narration", 1.0), ("sfx", 0.7)):
@@ -310,6 +329,21 @@ def _populate_tracks(ctx: _DraftBuilder, timeline: dict, base_dir: Path | None, 
     for ovl in timeline.get("overlays") or []:
         ts, te = float(ovl["start"]), float(ovl["end"])
         if te <= ts:
+            continue
+        kin = ovl.get("kinetic")
+        if isinstance(kin, dict) and str(kin.get("text") or "").strip():
+            ktxt = f"{kin['subtitle']}\n{kin['text']}" if kin.get("subtitle") else str(kin["text"])
+            mat_id, mat = ctx.new_id(), _template("text")
+            mat.update({"content": json.dumps(_text_payload(ktxt, bold=True, size=10.0, color=kin.get("color")), ensure_ascii=False),
+                        "id": mat_id, "type": "text"})
+            ctx.materials["texts"].append(mat)
+            seg = ctx.base_seg(mat_id, us(ts), us(te - ts), 1.0, [])
+            r = ovl.get("rect") or {"x": 0.1, "y": 0.1, "w": 0.5, "h": 0.1}
+            tx = round((float(r["x"]) + float(r["w"]) / 2.0 - 0.5) * 2.0, 4)
+            ty = round((0.5 - (float(r["y"]) + float(r["h"]) / 2.0)) * 2.0, 4)
+            seg["clip"] = {"alpha": 1.0, "flip": {"horizontal": False, "vertical": False}, "rotation": 0.0,
+                           "scale": {"x": 1.0, "y": 1.0}, "transform": {"x": tx, "y": ty}}
+            ctx.add_seg("text", "kinetic_text", us(ts), us(te - ts), seg)
             continue
         path = _resolve_ref(timeline, ovl["source"], base_dir)
         src_dur_us, w, h = ctx.probe(path)

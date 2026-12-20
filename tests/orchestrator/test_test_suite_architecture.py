@@ -8,18 +8,18 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # Hard anti-bloat guardrails (raise explicitly with an .agents/notes/ rationale if needed).
 MAX_SCRIPT_MODULE_LINES = 550
-SKILL_TOTAL_PY_LOC_BUDGET = 5600  # 2026-12-18 tightened back after removing dashboard.py & library.py (~839 LOC); see .agents/notes/implemented/simplification/2026-12-18-remove-dashboard-and-asset-library.md
+SKILL_TOTAL_PY_LOC_BUDGET = 8800  # 2026-12-19 v1.0 Milestone 5 (+_qc_probes.py); see .agents/notes/implemented/architecture/2026-12-19-v1-four-layer-architecture.md
 MAX_PY_FILES_PER_SKILL = 20
 SKILL_MD_CHAR_BUDGET = 4300  # 2026-11-25 raised for the long-form entry points, same note
 REFERENCE_CHAR_BUDGET = 2500
-SKILL_TOTAL_CHAR_BUDGET = 22000
+SKILL_TOTAL_CHAR_BUDGET = 26000  # 2026-12-19 v1.0 4 lazy-loaded format playbooks + shared craft modules; same architecture note
 
 CORE_MODULES = frozenset({
     "probe", "frames", "transcribe", "tts", "render", "check",
-    "_common", "_audio", "_subtitles",
+    "_common", "_audio", "_subtitles", "_models", "_vision", "_qc_probes",
 })
 CORE_CLI_MODULES = frozenset({"probe", "frames", "transcribe", "tts", "render", "check"})
-COMPANION_MODULES = frozenset({"export_jianying", "packaging", "plan"})
+COMPANION_MODULES = frozenset({"export_jianying", "packaging", "plan", "separate", "beats", "tighten", "reframe"})
 
 PUBLIC_ENTRYPOINTS = (
     "skills/video-recap/scripts/probe.py",
@@ -31,6 +31,10 @@ PUBLIC_ENTRYPOINTS = (
     "skills/video-recap/scripts/export_jianying.py",
     "skills/video-recap/scripts/packaging.py",
     "skills/video-recap/scripts/plan.py",
+    "skills/video-recap/scripts/separate.py",
+    "skills/video-recap/scripts/beats.py",
+    "skills/video-recap/scripts/tighten.py",
+    "skills/video-recap/scripts/reframe.py",
     "skills/video-reference/scripts/analyze_reference.py",
 )
 

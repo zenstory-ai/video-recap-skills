@@ -131,5 +131,6 @@
 ## 延伸链接
 
 - 在线指南原文（含更多案例）：https://zenstory.ai/zh/video-recap/recap-script
-- 通用剪辑与声画创作原则：[`skills/video-recap/references/editorial-craft.md`](../skills/video-recap/references/editorial-craft.md)
+- 公共剪辑心法（节奏、构图与声音）：[`skills/video-recap/references/craft/pacing-and-story.md`](../skills/video-recap/references/craft/pacing-and-story.md)
+- 四大片型 Playbook 与总编排入口：[`skills/video-recap/SKILL.md`](../skills/video-recap/SKILL.md)
 - 代码仓库：https://github.com/zenstory-ai/video-recap-skills
