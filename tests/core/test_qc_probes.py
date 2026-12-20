@@ -61,7 +61,7 @@ def test_qc_probes_portrait_cut_face_talking_mouth_empty_and_cover(tmp_path: Pat
     assert any(h["code"] == "cover_candidate_offcenter_or_cropped" for h in cov_hints)
 
 
-def test_check_media_end_to_end_dual_layer_non_blocking_hints_and_cover_sheet(tmp_path: Path) -> None:
+def test_check_media_end_to_end_dual_layer_non_blocking_hints_and_cover_sheet(tmp_path: Path, require_ffmpeg) -> None:
     # Build a 3s letterboxed clip (black top/bottom bars) with loud audio right to the very last frame.
     src = tmp_path / "src.mp4"
     subprocess.run([

@@ -64,7 +64,7 @@ def _make_pulsed_bgm(path: Path, *, total_s: float = 12.0, intro_s: float = 3.0,
     return path
 
 
-def test_separate_dialogue_energy_guard_patches_and_hints(tmp_path: Path) -> None:
+def test_separate_dialogue_energy_guard_patches_and_hints(tmp_path: Path, require_ffmpeg) -> None:
     # Orig has strong speech across 0.5-1.5s + continuous music sides; vocals swallowed 0.5-1.5s!
     orig = _make_wav(tmp_path / "orig.wav", [(0.0, 2.5, 0.35)], sr=48000, ch=2)
     vocals = _make_wav(tmp_path / "vocals.wav", [(0.0, 0.5, 0.30), (0.5, 1.5, 0.01), (1.5, 2.5, 0.30)], sr=48000, ch=2)
@@ -102,7 +102,7 @@ def test_separate_dialogue_energy_guard_patches_and_hints(tmp_path: Path) -> Non
     assert Path(updated["sources"]["s1_vocals"]).is_file()
 
 
-def test_beats_analyze_hook_chorus_and_snap_timeline(tmp_path: Path) -> None:
+def test_beats_analyze_hook_chorus_and_snap_timeline(tmp_path: Path, require_ffmpeg) -> None:
     bgm = _make_pulsed_bgm(tmp_path / "bgm.wav", total_s=12.0, intro_s=3.0, chorus_s=8.0, bpm=120.0)
     info = beats.analyze_bgm_beats(bgm)
     assert 110.0 <= info["bpm"] <= 130.0
@@ -170,7 +170,7 @@ def test_tighten_gaps_and_reaction_insert_guards() -> None:
     assert rx["source"] == "s2" and rx["audio_source"] == "s1" and rx["audio_in"] == 4.0
 
 
-def test_jl_cut_and_auto_voice_balance_render_and_jianying(tmp_path: Path) -> None:
+def test_jl_cut_and_auto_voice_balance_render_and_jianying(tmp_path: Path, require_ffmpeg) -> None:
     v1, v2 = tmp_path / "v1.mp4", tmp_path / "v2.mp4"
     for p, col, freq, amp in ((v1, "red", 440, 0.45), (v2, "blue", 330, 0.45)):
         subprocess.run([

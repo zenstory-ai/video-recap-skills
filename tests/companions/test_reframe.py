@@ -59,7 +59,7 @@ def test_reframe_pose_head_shoulder_and_no_face_blurry_fallback() -> None:
     assert r_ctr["mode"] == "explicit_center_fallback" and abs(r_ctr["focus"][0] - 0.5) < 0.01
 
 
-def test_reframe_same_camera_alignment_no_zoom_and_frames_preview(tmp_path: Path) -> None:
+def test_reframe_same_camera_alignment_no_zoom_and_frames_preview(tmp_path: Path, require_ffmpeg) -> None:
     vid = tmp_path / "wide.mp4"
     subprocess.run([
         "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",

@@ -1,12 +1,23 @@
 """Put skills/video-recap/scripts on sys.path for the companions pytest group."""
 from __future__ import annotations
 
+import os
+import shutil
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "video-recap" / "scripts"))
 
 import pytest
+
+
+@pytest.fixture
+def require_ffmpeg() -> None:
+    if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+        raw = os.environ.get("RECAP_REQUIRE_FFMPEG", "").strip().lower()
+        if raw not in {"", "0", "false", "no"}:
+            pytest.fail("RECAP_REQUIRE_FFMPEG is set, but ffmpeg/ffprobe are unavailable")
+        pytest.skip("ffmpeg/ffprobe unavailable")
 
 
 @pytest.fixture

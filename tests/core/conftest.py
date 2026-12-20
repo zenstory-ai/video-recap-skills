@@ -59,6 +59,14 @@ def has_ffmpeg() -> bool:
     return bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
 
 
+@pytest.fixture
+def require_ffmpeg(has_ffmpeg: bool) -> None:
+    if not has_ffmpeg:
+        if ffmpeg_required():
+            pytest.fail("RECAP_REQUIRE_FFMPEG is set, but ffmpeg/ffprobe are unavailable")
+        pytest.skip("ffmpeg/ffprobe unavailable")
+
+
 @pytest.fixture(scope="session")
 def synthetic_media(tmp_path_factory: pytest.TempPathFactory, has_ffmpeg: bool) -> dict[str, Path]:
     if not has_ffmpeg:

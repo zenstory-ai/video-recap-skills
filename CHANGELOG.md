@@ -10,13 +10,13 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
-## [1.0.0] - 2026-12-19
+## [1.0.0] - 2026-12-20
 
 **四层体系化架构正式版**：保持单一总编排入口（`skills/video-recap/SKILL.md`）与 `timeline.json` v3 统一契约，将原先杂糅的片型、剪辑心法、原子能力与质检彻底解耦为「极简拉片摸底 → 四大片型独立 Playbook 与公共心法 → 视听原子 CLI 与开箱即用主依赖 → 全维度双层质检闭环」四层体系，并同步升级 `video-reference` 拆片标准。
 
 ### Added
 
-- **开箱即用主依赖与开源小模型缓存管理器（`pyproject.toml`、`_models.py`、`scripts/smoke_models.py`）**：在 `pyproject.toml` 正式声明 `[project]` 主依赖（`numpy`、`scipy`、`opencv-python-headless`、`onnxruntime`、`demucs`、`Pillow`）；`_models.py` 统一管理 OpenCV Zoo 轻量 Apache-2.0/MIT 开源 ONNX 权重（`yunet`、`mediapipe_pose`、`mediapipe_person`、`yolox_s`），首次按 SHA-256 原子下载校验落本机缓存目录（支持 `VIDEO_RECAP_MODEL_CACHE_DIR` 与镜像回退），大文件不提交进 git。
+- **开箱即用主依赖与开源小模型缓存管理器（`pyproject.toml`、`_models.py`、`scripts/smoke_models.py`）**：在 `pyproject.toml` 正式声明 `[project]` 主依赖（`numpy`、`scipy`、`opencv-python-headless`、`onnxruntime`、`demucs`、`torchaudio`、`soundfile`、`Pillow`）；`_models.py` 统一管理 OpenCV Zoo 轻量 Apache-2.0/MIT 开源 ONNX 权重（`yunet`、`mediapipe_pose`、`mediapipe_person`、`yolox_s`），首次按 SHA-256 原子下载校验落本机缓存目录（支持 `VIDEO_RECAP_MODEL_CACHE_DIR` 与镜像回退），大文件不提交进 git。
 - **第 1 层极简拉片能力（`transcribe.py`、`probe.py`）**：`transcribe.py` 新增自然停顿分块（`--pause-gap`、`--block-minutes`、`--digest`），按空档 ≥5 秒或每 2–3 分钟静音点输出易读文本块，并结合 `--probe` 标出 ≥10 秒无台词但镜头切点密集的 `visual_active_gaps`；`probe.py` 新增 `--transcript` 与按四大片型定制的 `--preflight --format <片型>` 风险自检。
 - **第 2 层四大片型独立 Playbook 与公共剪辑心法**：新增 `references/playbooks/`（`montage-short.md` 混剪 30–60s、`dialogue-fastcut.md` 原声对白快剪 30–90s、`commentary-short.md` 营销号快节奏解说 1–2 分钟、`long-form-recap.md` 长篇跨集连续解说 15–40 分钟）与 `references/craft/`（`pacing-and-story.md`、`framing-and-text.md`、`sound-and-music.md`），明确联网摸底防幻觉铁律（搜索仅用于认关系与找脉络，进片事件与台词必须以本片字幕和定向抽帧为准）。
 - **第 3 层视听原子能力（`separate.py`、`beats.py`、`tighten.py`、`reframe.py`、`_vision.py`、`packaging.py kinetic`）**：
@@ -35,6 +35,11 @@ All notable changes to this project are documented here.
 ### Removed
 
 - 移除原先杂糅的 `skills/video-recap/references/editorial-craft.md`、`long-form.md`、`long-form-script.md`，由 4 套 `references/playbooks/` 与 3 篇 `references/craft/` 取代。
+
+### Fixed
+
+- **横转竖抗水印与中心锁定（`reframe.py`）**：无脸清晰度兜底采样区收窄至画面中段 `[14%..78%]`，避开顶部角标水印与底部烧录字幕的伪高对比干扰；当 VLM 显式指定 `keep="center"` 且无脸时直接锁定居中，避免将居中主体剪出画框。
+- **自动人声响度拉齐与本地转写参数修复（`_audio.py`、`transcribe.py`、`packaging.py`）**：`_audio.auto_balance_voice_gains` 改为先过滤静音 B-roll 再采样保留原声片段，解决开篇多段静音旁白镜头导致自动拉齐跳过的问题；修复 `transcribe.py` 调用 `mlx_whisper` 的连字符参数（`--output-format` / `--output-dir`）；收口 OpenCV YuNet 冗余告警并优化移动端动态花字字号与描边。
 
 ## [0.10.0] - 2026-12-19
 
@@ -657,7 +662,8 @@ recap feels like a recap, not captions over a clip.
   MiMo API key. Five independent skills (understanding, script, cut, voiceover, assemble)
   plus a thin orchestrator; optional 剪映 draft export.
 
-[Unreleased]: https://github.com/zenstory-ai/video-recap-skills/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/zenstory-ai/video-recap-skills/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/zenstory-ai/video-recap-skills/compare/v0.10.0...v1.0.0
 [0.10.0]: https://github.com/zenstory-ai/video-recap-skills/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/zenstory-ai/video-recap-skills/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/zenstory-ai/video-recap-skills/compare/v0.7.1...v0.8.0

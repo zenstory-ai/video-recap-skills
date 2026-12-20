@@ -25,7 +25,7 @@ def test_choose_safe_text_rect_avoids_faces_and_subtitles() -> None:
     assert res["rect"]["y"] + res["rect"]["h"] <= 0.76
 
 
-def test_apply_kinetic_text_renders_and_exports_jianying_native_text(tmp_path: Path) -> None:
+def test_apply_kinetic_text_renders_and_exports_jianying_native_text(tmp_path: Path, require_ffmpeg) -> None:
     vid = tmp_path / "v.mp4"
     subprocess.run([
         "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
