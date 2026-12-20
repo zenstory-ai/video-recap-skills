@@ -14,6 +14,7 @@ from typing import Any, Sequence
 
 from _common import has_tool, load_json, probe_media, run_cmd, save_json
 from _models import model_status
+from _subtitles import parse_srt
 
 __all__ = [
     "PLAYBOOK_FORMATS",
@@ -158,10 +159,42 @@ def detect_visual_active_gaps(
     return hits
 
 
-def _has_sidecar_sub(path: Path) -> bool:
-    if any(path.with_suffix(ext).is_file() for ext in (".srt", ".vtt")):
-        return True
-    return path.parent.is_dir() and any(any(path.parent.glob(f"{path.stem}.*{ext}")) for ext in (".srt", ".vtt"))
+def _find_sidecar_sub(path: Path) -> Path | None:
+    for ext in (".srt", ".vtt"):
+        cand = path.with_suffix(ext)
+        if cand.is_file():
+            return cand
+    if path.parent.is_dir():
+        for ext in (".srt", ".vtt"):
+            hit = next(iter(sorted(path.parent.glob(f"{path.stem}.*{ext}"))), None)
+            if hit is not None and hit.is_file():
+                return hit
+    return None
+
+
+def check_subtitle_duration_mismatch(sub_path: str | Path, duration_s: float) -> dict[str, Any] | None:
+    """Flag when an external .srt/.vtt ends >5s past the video or <75% into a >180s video (version mismatch)."""
+    target = Path(sub_path)
+    if duration_s <= 0 or not target.is_file():
+        return None
+    try:
+        segs = parse_srt(target)
+    except OSError:
+        return None
+    if not segs:
+        return None
+    last_end = max(float(s.get("end") or 0.0) for s in segs)
+    if last_end > duration_s + 5.0:
+        return {
+            "subtitle": str(target), "last_cue_end_s": round(last_end, 2),
+            "video_duration_s": round(duration_s, 2), "reason": "subtitle_exceeds_video_duration",
+        }
+    if duration_s > 180.0 and last_end < duration_s * 0.75:
+        return {
+            "subtitle": str(target), "last_cue_end_s": round(last_end, 2),
+            "video_duration_s": round(duration_s, 2), "reason": "subtitle_ends_too_early",
+        }
+    return None
 
 
 def _probe_python_deps() -> dict[str, bool]:
@@ -181,7 +214,15 @@ def preflight_report(
         raise ValueError(f"Unsupported edit_format {edit_format!r}; expected one of {PLAYBOOK_FORMATS}")
     ffmpeg_ok, ffprobe_ok = bool(has_tool("ffmpeg")), bool(has_tool("ffprobe"))
     video_audio = [s for s in sources if s.get("has_video") and s.get("has_audio")]
-    sidecar = bool(srt and Path(srt).expanduser().is_file()) or any(_has_sidecar_sub(Path(s["path"])) for s in video_audio if s.get("path"))
+    explicit_srt = Path(srt).expanduser() if (srt and Path(srt).expanduser().is_file()) else None
+    sidecar_pairs: list[tuple[dict[str, Any], Path]] = []
+    for s in video_audio:
+        if not s.get("path"):
+            continue
+        matched = explicit_srt if (explicit_srt and len(video_audio) == 1) else _find_sidecar_sub(Path(s["path"]))
+        if matched is not None:
+            sidecar_pairs.append((s, matched))
+    sidecar = bool(explicit_srt) or bool(sidecar_pairs)
     embedded = any(bool(s.get("subtitle_streams")) for s in video_audio)
     local_whisper = any(has_tool(c) for c in ("whisper", "faster-whisper", "mlx_whisper")) or bool(has_tool("whisper-cli") and os.environ.get("WHISPER_MODEL_PATH", "").strip())
     remote_asr = bool(os.environ.get("ASR_API_URL", "").strip() and os.environ.get("ASR_API_KEY", "").strip())
@@ -208,6 +249,14 @@ def preflight_report(
             add("no_subtitles_or_asr", "high", "subtitles", "无外挂/内封字幕且无本机 Whisper 或远程 ASR，无法精准卡原声台词与核对剧情。", "提供同名 .srt/.vtt（或 --srt），安装本机 Whisper，或配置 ASR_API_URL + ASR_API_KEY。")
         else:
             add("no_subtitle_file_asr_fallback", "medium", "subtitles", "未提供现成字幕，将依赖 Whisper/ASR 自动转写，耗时更长且人名/专有名词偶有误识。", "如有现成 .srt/.vtt 字幕建议一并提供，精准度与速度更佳。")
+    for src_row, sub_file in sidecar_pairs:
+        mm = check_subtitle_duration_mismatch(sub_file, float(src_row.get("duration_s") or 0.0))
+        if mm:
+            add(
+                "subtitle_duration_mismatch", "high", "subtitles",
+                f"外挂字幕 {sub_file.name} 末句时间 {mm['last_cue_end_s']}s 与视频总长 {mm['video_duration_s']}s 不匹配（{mm['reason']}），疑似片源与字幕版本不一致。",
+                "先核对片源与外挂字幕版本（帧率/剪辑版/集数）是否匹配，再决定替换字幕或改用本片 ASR，避免下游徒劳做偏移校准。",
+            )
     if needs_tts:
         if not (fish or indextts or openai_key):
             if local_tts:

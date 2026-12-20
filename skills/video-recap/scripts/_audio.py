@@ -466,38 +466,24 @@ def _active_rms_db(samples: Sequence[float]) -> float | None:
     return 20.0 * math.log10(math.sqrt(sum(v * v for v in lin) / len(lin)))
 
 
+def _sample_audible_orig(spans: Sequence[dict[str, Any]], timeline: dict[str, Any], base_dir: Path | None, limit: int = 8, cap_s: float = 6.0) -> list[float]:
+    aud = [sp for sp in spans if str(sp["clip"].get("audio", "keep")).lower() != "mute" and float(sp["clip"].get("audio_gain", 1.0)) > 0][:limit]
+    out: list[float] = []
+    for sp in aud:
+        aref, ain = clip_audio_ref(sp)
+        out.extend(r * float(sp["clip"].get("audio_gain", 1.0)) for r in pcm_rms_20ms(resolve_source(timeline, aref, base_dir), ain, ain + min(cap_s, sp["timeline_end"] - sp["timeline_start"])))
+    return out
+
+
 def auto_balance_voice_gains(
-    spans: Sequence[dict[str, Any]],
-    narrs: Sequence[dict[str, Any]],
-    timeline: dict[str, Any],
-    base_dir: Path | None = None,
-    *,
-    tolerance_db: float = 1.0,
-    max_boost_db: float = 8.0,
-    max_cut_db: float = 6.0,
+    spans: Sequence[dict[str, Any]], narrs: Sequence[dict[str, Any]], timeline: dict[str, Any], base_dir: Path | None = None,
+    *, tolerance_db: float = 1.0, max_boost_db: float = 8.0, max_cut_db: float = 6.0,
 ) -> dict[str, Any]:
     """Measure active narration vs audible original dialogue levels and return a linear narration scale factor."""
     if not narrs or not spans:
         return {"applied": False, "narration_scale": 1.0, "reason": "single_voice_layer"}
-    orig_samples: list[float] = []
-    audible_spans = [
-        sp for sp in spans
-        if str(sp["clip"].get("audio", "keep")).lower() != "mute" and float(sp["clip"].get("audio_gain", 1.0)) > 0
-    ]
-    for sp in audible_spans[:8]:
-        clip = sp["clip"]
-        gain = float(clip.get("audio_gain", 1.0))
-        aref = str(clip.get("audio_source") or sp["source"])
-        apath = resolve_source(timeline, aref, base_dir)
-        ain = float(clip.get("audio_in") if clip.get("audio_in") is not None else sp["in"])
-        dur = min(6.0, sp["timeline_end"] - sp["timeline_start"])
-        orig_samples.extend(r * gain for r in pcm_rms_20ms(apath, ain, ain + dur))
-    narr_samples: list[float] = []
-    for n in narrs[:8]:
-        gain = float(n.get("gain", 1.0))
-        if gain <= 0:
-            continue
-        narr_samples.extend(r * gain for r in pcm_rms_20ms(n["path"], 0.0, min(6.0, float(n["duration"]))))
+    orig_samples = _sample_audible_orig(spans, timeline, base_dir, limit=8, cap_s=6.0)
+    narr_samples = [r * float(n.get("gain", 1.0)) for n in narrs[:8] if float(n.get("gain", 1.0)) > 0 for r in pcm_rms_20ms(n["path"], 0.0, min(6.0, float(n["duration"])))]
     orig_db, narr_db = _active_rms_db(orig_samples), _active_rms_db(narr_samples)
     if orig_db is None or narr_db is None:
         return {"applied": False, "narration_scale": 1.0, "orig_db": orig_db, "narration_db": narr_db}
@@ -505,11 +491,30 @@ def auto_balance_voice_gains(
     if abs(diff_db) <= tolerance_db:
         return {"applied": False, "narration_scale": 1.0, "orig_db": round(orig_db, 2), "narration_db": round(narr_db, 2), "delta_db": round(diff_db, 2)}
     adj_db = max(-max_cut_db, min(max_boost_db, diff_db))
-    scale = round(10.0 ** (adj_db / 20.0), 4)
-    return {
-        "applied": True, "narration_scale": scale, "adjust_db": round(adj_db, 2),
-        "orig_db": round(orig_db, 2), "narration_db": round(narr_db, 2), "delta_db": round(diff_db, 2),
-    }
+    return {"applied": True, "narration_scale": round(10.0 ** (adj_db / 20.0), 4), "adjust_db": round(adj_db, 2), "orig_db": round(orig_db, 2), "narration_db": round(narr_db, 2), "delta_db": round(diff_db, 2)}
+
+
+def measure_voice_bgm_snr_db(
+    spans: Sequence[dict[str, Any]], narrs: Sequence[dict[str, Any]], timeline: dict[str, Any], base_dir: Path | None = None,
+    *, voice_bal: dict[str, Any] | None = None,
+) -> float | None:
+    """Estimate active speech-to-BGM level margin (dB) for render telemetry."""
+    bgms = (timeline.get("audio") or {}).get("bgm") or ()
+    if not bgms:
+        return None
+    b0 = bgms[0]
+    bpath, bgain, bin_s = resolve_source(timeline, str(b0["source"]), base_dir), float(b0.get("gain", 0.25)), float(b0.get("in", 0.0))
+    bgm_db = _active_rms_db([r * bgain for r in pcm_rms_20ms(bpath, bin_s, bin_s + 6.0)]) if (bgain > 0 and bpath.is_file()) else None
+    if bgm_db is None:
+        return None
+    bal = voice_bal or auto_balance_voice_gains(spans, narrs, timeline, base_dir)
+    v_levels = [float(bal[k]) for k in ("orig_db", "narration_db") if bal.get(k) is not None]
+    if not v_levels:
+        v_s = [r * float(n.get("gain", 1.0)) for n in narrs[:4] for r in pcm_rms_20ms(n["path"], 0.0, min(4.0, float(n["duration"])))] or _sample_audible_orig(spans, timeline, base_dir, limit=4, cap_s=4.0)
+        vd = _active_rms_db(v_s)
+        if vd is not None:
+            v_levels.append(vd)
+    return round(max(v_levels) - bgm_db, 2) if v_levels else None
 
 
 def clip_audio_ref(span: dict[str, Any]) -> tuple[str, float]:

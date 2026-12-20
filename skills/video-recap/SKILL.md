@@ -40,8 +40,8 @@ description: General-purpose AI video editing and recap orchestrator across four
 
 1. **开工前风险自检与需求确认（必做）**：先跑 `probe.py <media>... --preflight --format <片型>`，把 `preflight.risks`（缺字幕/ASR、缺高质量 TTS、缺 BGM、缺本地依赖或动效环境）及降级方案先告知用户，确认画幅、片型与联网授权后再动工，写入 `BRIEF.md`。
 2. **第 1 层 · 极简拉片摸底**：跑 `probe.py <media>... --scenes --silence --out media/probe.json` 与 `transcribe.py <media> --probe media/probe.json --digest media/digest.md --out media/transcript.json`，获得自然停顿分块字幕与“超过 10 秒无台词但切点密集”的视觉活跃段提示；若 `BRIEF.md` 允许联网，宿主可直接联网检索角色表、人物关系与高潮集数脉络，再结合本片字幕写成 `MEDIA_NOTES.md`；**仅对选中候选段**调 `frames.py` 定向抽图核实。**防幻觉铁律：搜索仅用于认关系与找脉络，凡进片事件、台词与因果必须以本片字幕和定向抽帧为准。**
-3. **第 2–3 层 · 按片型编排与执行**：读上表对应片型 Playbook 写 `EDIT_PLAN.md` 与 `timeline.json`；按需调用 `plan.py`、`tts.py`、`packaging.py`、`render.py`、`export_jianying.py`。
-4. **第 4 层 · 物理体检与实看交付**：跑 `check.py out/final.mp4 --timeline timeline.json --inspect-dir out/qa --out check.json`（确认无 `fail` 并逐条核对 `review_hints`）；亲眼复看前 3 秒钩子帧、片尾 3 秒收束帧、竖屏裁切与旁白时段抽帧，核对 `PROMO.md` 与成片一致。返修只改源文档或 `timeline.json` 并局部重跑单工具。
+3. **便宜确认点 → 第 2–3 层编排执行**：读对应片型 Playbook 写 `EDIT_PLAN.md`（先与用户对齐钩子、主线与纯文字旁白稿，再跑 TTS/分离/渲染避免返工），产出 `timeline.json`；按需调用 `plan.py`、`tighten.py`、`separate.py`、`beats.py`、`reframe.py`、`tts.py`、`packaging.py`、`render.py`、`export_jianying.py`。
+4. **第 4 层 · 双层质检与实看交付**：跑 `check.py out/final.mp4 --timeline timeline.json --inspect-dir out/qa [--compare prev.mp4] --out check.json`。**自动质检只拦物理硬伤、不替代审美**：交付前必须亲眼核对 `out/qa/report.html`、抽帧拼图、封面候选与 `review_hints`，多版本比选优先用 `--compare` 做 A/B 盲评；核对 `PROMO.md` 与成片一致，返修只改源文档或 `timeline.json` 并局部重跑。
 
 ## 4. 原子 CLI 工具箱
 
@@ -49,13 +49,13 @@ description: General-purpose AI video editing and recap orchestrator across four
 
 | 工具 | 职责与核心用法 |
 |---|---|
-| `probe.py` | 元数据、切点、静音、无声视觉活跃段与分片型风险自检：`probe.py <media>... [--format F] [--scenes] [--silence] [--transcript T] --out media/probe.json` |
-| `transcribe.py` | 本地优先字幕/ASR + 自然停顿分块速读与视觉活跃段提示：`transcribe.py <media> [--probe media/probe.json] [--digest media/digest.md] --out media/transcript.json` |
-| `frames.py` | 定向抽帧、镜头拼图与竖屏 `cover` 预览：`frames.py <video> (--at t1,t2 \| --shots probe.json --window a:b \| --grid 4x4) [--aspect 3:4 --focus cx,cy] --out media/frames/` |
-| `tts.py` | 合成旁白并实测时长（绝不加速挤压）：`tts.py --timeline timeline.json --out-dir media/vo [--engine fish --whole-article] --update-timeline --sync-subtitles` |
-| `render.py` | 编译成片（CFR、`cover`/`contain`、图层、闪避、`-14 LUFS`/`-1.5 dBTP`、字幕、`--end-fade`）：`render.py timeline.json --out out/final.mp4 [--preview]` |
-| `check.py` | 物理体检与全维度 `review_hints`（闪帧/残镜/话没说完/切脸/张嘴/封面/`PROMO.md`）：`check.py out/final.mp4 --timeline timeline.json [--probe P] [--transcript T] [--inspect-dir out/qa] --out check.json` |
-| 配套工具 | `plan.py`（逐句配镜/`qa`/`script`）、`tighten.py`（去对白空隙与 J/L-Cut 反应镜）、`separate.py`（原乐分离与能量守卫）、`beats.py`（BGM 起段与重拍吸附）、`reframe.py`（VLM+小模型横转竖精修）、`packaging.py`（花字与音效）、`export_jianying.py`（剪映草稿） |
+| `probe.py` | 探测、切点/静音、无声视觉活跃段与分片型自检：`probe.py <media>... [--format F] [--scenes] [--silence] [--transcript T] --out media/probe.json` |
+| `transcribe.py` | 本地优先字幕/ASR、自然停顿分块与视觉活跃段：`transcribe.py <media> [--probe P] [--digest media/digest.md] --out media/transcript.json` |
+| `frames.py` | 定向抽帧、镜头拼图与竖屏预览：`frames.py <video> (--at t1,t2 \| --shots P --window a:b \| --grid 4x4) [--aspect 3:4 --focus cx,cy] --out media/frames/` |
+| `tts.py` | 合成旁白并实测时长（绝不挤压）：`tts.py --timeline timeline.json --out-dir media/vo [--engine fish --whole-article] --update-timeline --sync-subtitles` |
+| `render.py` | 成片渲染（CFR、`cover`/`contain`、图层、`-14 LUFS`/`-1.5 dBTP`、字幕、`--end-fade`）：`render.py timeline.json --out out/final.mp4 [--preview]` |
+| `check.py` | 物理体检、`review_hints` 与单文件看片页：`check.py out/final.mp4 --timeline timeline.json [--probe P] [--transcript sid=T] [--inspect-dir out/qa] [--compare prev.mp4] --out check.json` |
+| 配套工具 | `plan.py`（配镜/`qa`/`script`）、`tighten.py`（多源去空隙/低谷吸附/J/L-Cut）、`separate.py`（分离/守卫）、`beats.py`（频谱重拍/副歌）、`reframe.py`（YuNet+YOLOX-s/`--split-on-cuts`）、`packaging.py`（避脸花字/Remotion/音效）、`export_jianying.py`（剪映草稿） |
 
 ## 5. 远程调用与本地模型边界
 

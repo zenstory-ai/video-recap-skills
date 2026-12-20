@@ -15,6 +15,7 @@ from typing import Any, Sequence
 from _audio import (
     CODEC_PEAK_HEADROOM_DB, auto_balance_voice_gains, bgm_duck_level, build_loudnorm_filter,
     clip_audio_ref, correct_aac_true_peak, default_bridge, ducking_filters, end_fade_window, measure_loudness,
+    measure_voice_bgm_snr_db,
 )
 from _common import (
     color_tag_args, filter_script_args, fit_scale_filter, frame_count, has_tool, load_json,
@@ -117,15 +118,24 @@ def validate_timeline_physical(timeline: dict[str, Any], *, base_dir: Path | Non
     return {"spans": spans, "duration_s": total_dur, "source_info": source_info, "narration": narrs, "warnings": warnings}
 
 
+def _dehaze_luma_filter(clip: dict[str, Any], canvas: dict[str, Any]) -> str:
+    cfg = clip.get("color") or canvas.get("color") or {}
+    val = float(cfg.get("dehaze_luma") or 0.0) if isinstance(cfg, dict) else 0.0
+    if val <= 1e-4:
+        return ""
+    d = max(0.0, min(0.35, val))
+    return f"eq=contrast={1.0 + d:.3f}:brightness={-d * 0.25:.3f}:saturation=1.0,"
+
+
 def _clip_vfilter(label_in: str, label_out: str, span: dict[str, Any], sinfo: dict[str, Any],
                   cw: int, ch: int, fps_str: str, n_frames: int, backdrop: dict[str, Any],
-                  viewport: dict[str, Any] | None) -> str:
+                  viewport: dict[str, Any] | None, canvas: dict[str, Any] | None = None) -> str:
     src_fps = float(parse_fps(sinfo.get("fps_rational") or sinfo.get("fps", 30.0)))
     half = 0.5 / src_fps if src_fps > 0 else 0.0
-    t_in = max(0.0, span["in"] - half)
-    t_out = max(t_in + 0.001, span["out"] - half)
+    t_in, t_out = max(0.0, span["in"] - half), max(max(0.0, span["in"] - half) + 0.001, span["out"] - half)
     crop = span["clip"].get("crop")
     crop_f = f"crop={int(crop['w'])}:{int(crop['h'])}:{int(crop['x'])}:{int(crop['y'])}," if crop else ""
+    dehaze_f = _dehaze_luma_filter(span["clip"], canvas or {})
     cf = _color_conv(sinfo.get("color_tags") or {})
     slow = f"/{span['speed']:.6f}" if abs(span.get("speed", 1.0) - 1.0) > 1e-6 else ""
     core = f"trim=start={t_in:.6f}:end={t_out:.6f},setpts=(PTS-STARTPTS){slow},fps={fps_str},tpad=stop_mode=clone:stop=-1,trim=end_frame={n_frames},setpts=PTS-STARTPTS"
@@ -137,23 +147,13 @@ def _clip_vfilter(label_in: str, label_out: str, span: dict[str, Any], sinfo: di
         tag = label_out.strip("[]")
         vx, vy = int(round(float(viewport.get("x", 0.0)) * cw)), int(round(float(viewport.get("y", 0.0)) * ch))
         vw, vh = _even(float(viewport.get("w", 1.0)) * cw), _even(float(viewport.get("h", 1.0)) * ch)
-        fg = f"{crop_f}{fit_scale_filter(vw, vh, fit_mode, focus)},{cf}"
+        fg = f"{crop_f}{dehaze_f}{fit_scale_filter(vw, vh, fit_mode, focus)},{cf}"
         if bkind == "blur":
             sigma = float(backdrop.get("blur_sigma", 20))
-            return (
-                f"{label_in}{core},split=2[{tag}_bs][{tag}_fs];"
-                f"[{tag}_bs]scale={cw}:{ch}:force_original_aspect_ratio=increase,crop={cw}:{ch},boxblur={sigma:.1f}:2,setsar=1,{cf}[{tag}_bg];"
-                f"[{tag}_fs]{fg}[{tag}_fg];"
-                f"[{tag}_bg][{tag}_fg]overlay={vx}:{vy}:shortest=1,{_BT709_SETPARAMS}{label_out}"
-            )
-        col = str(backdrop.get("color") or "#000000")
-        qd = n_frames / float(parse_fps(fps_str))
-        return (
-            f"color=c={col}:s={cw}x{ch}:r={fps_str}:d={qd:.6f},format=yuv420p[{tag}_bg];"
-            f"{label_in}{core},{fg}[{tag}_fg];"
-            f"[{tag}_bg][{tag}_fg]overlay={vx}:{vy}:shortest=1,{_BT709_SETPARAMS}{label_out}"
-        )
-    return f"{label_in}{core},{crop_f}{fit_scale_filter(cw, ch, fit_mode, focus)},{cf},{_BT709_SETPARAMS}{label_out}"
+            return f"{label_in}{core},split=2[{tag}_bs][{tag}_fs];[{tag}_bs]scale={cw}:{ch}:force_original_aspect_ratio=increase,crop={cw}:{ch},boxblur={sigma:.1f}:2,setsar=1,{cf}[{tag}_bg];[{tag}_fs]{fg}[{tag}_fg];[{tag}_bg][{tag}_fg]overlay={vx}:{vy}:shortest=1,{_BT709_SETPARAMS}{label_out}"
+        col, qd = str(backdrop.get("color") or "#000000"), n_frames / float(parse_fps(fps_str))
+        return f"color=c={col}:s={cw}x{ch}:r={fps_str}:d={qd:.6f},format=yuv420p[{tag}_bg];{label_in}{core},{fg}[{tag}_fg];[{tag}_bg][{tag}_fg]overlay={vx}:{vy}:shortest=1,{_BT709_SETPARAMS}{label_out}"
+    return f"{label_in}{core},{crop_f}{dehaze_f}{fit_scale_filter(cw, ch, fit_mode, focus)},{cf},{_BT709_SETPARAMS}{label_out}"
 
 
 def _overlay_filters(cur_v: str, overlays: Sequence[dict[str, Any]], tl: dict[str, Any], base_dir: Path | None,
@@ -194,7 +194,7 @@ def _overlay_filters(cur_v: str, overlays: Sequence[dict[str, Any]], tl: dict[st
 
 def _delay_bus(in_i: int, at_s: float, gain: float, total_dur: float, lbl: str) -> str:
     ms = max(0, int(round(at_s * 1000)))
-    return f"[{in_i}:a:0]aformat=sample_rates=48000:channel_layouts=stereo,volume={gain:.4f},adelay={ms}|{ms},apad=whole_dur={total_dur:.4f},atrim=0:{total_dur:.4f}{lbl}"
+    return f"[{in_i}:a:0]aformat=sample_rates=48000:channel_layouts=stereo,volume={gain:.4f},adelay={ms}|{ms},asetpts=PTS-STARTPTS,apad=whole_dur={total_dur:.4f},atrim=0:{total_dur:.4f}{lbl}"
 
 
 def _clip_afilter(in_ref: str, out_lbl: str, spans: Sequence[dict[str, Any]], idx: int,
@@ -277,7 +277,7 @@ def _build_audio_graph(tl: dict[str, Any], base_dir: Path | None, spans: Sequenc
             ch.append(f"afade=t=out:st={max(0.0, b_dur - fo):.4f}:d={fo:.4f}")
         if b_at > 0:
             ms = int(round(b_at * 1000))
-            ch.append(f"adelay={ms}|{ms}")
+            ch.append(f"adelay={ms}|{ms},asetpts=PTS-STARTPTS")
         bgm_under = bgm_duck_level(duck, b_gain)
         if narrs and bgm_under is not None:
             bw = [(n["at"], n["end"], bgm_under) for n in narrs]
@@ -314,11 +314,12 @@ _CHUNK_CLIPS = 48  # longer timelines render in seeked batches: one graph over w
 
 
 def _render_chunked(timeline: dict[str, Any], out: Path, spans: Sequence[dict[str, Any]], source_info: dict[str, dict[str, Any]],
-                    base_dir: Path | None, canvas: dict[str, Any], size: tuple[int, int], fps_frac: Fraction, tmp: Path,
-                    warnings: Sequence[str] = (), **kw: Any) -> dict[str, Any]:
-    """Render clips in batches of `_CHUNK_CLIPS` (each clip its own input-seeked input), concat them losslessly into one
-    picture+original-audio intermediate, then hand that single clip back to `render_timeline` for narration, ducking,
-    overlays, subtitles and loudness."""
+                    narrs: Sequence[dict[str, Any]], base_dir: Path | None, canvas: dict[str, Any], size: tuple[int, int],
+                    fps_frac: Fraction, tmp: Path, warnings: Sequence[str] = (), **kw: Any) -> dict[str, Any]:
+    """Render clips in batches of `_CHUNK_CLIPS`, pre-measuring original voice loudness before flattening to `__chunks`."""
+    mix_cfg = timeline.get("mix") or {}
+    pre_vbal = auto_balance_voice_gains(spans, narrs, timeline, base_dir) if mix_cfg.get("auto_balance_voices", True) else {"applied": False, "narration_scale": 1.0}
+    pre_snr = measure_voice_bgm_snr_db(spans, narrs, timeline, base_dir, voice_bal=pre_vbal)
     cw, ch = size
     fps_str = f"{fps_frac.numerator}/{fps_frac.denominator}"
     parts: list[Path] = []
@@ -333,7 +334,7 @@ def _render_chunked(timeline: dict[str, Any], out: Path, spans: Sequence[dict[st
             inputs += ["-ss", f"{s0:.4f}", "-t", f"{sp['in'] - s0 + qd + 0.5:.4f}", "-i", path]
             local = {**sp, "in": sp["in"] - s0, "out": sp["out"] - s0}
             vp.append(_clip_vfilter(f"[{v_idx}:v:0]", f"[v{k}]", local, sinfo, cw, ch, fps_str, frame_count(sp["duration"], fps_frac),
-                                    canvas.get("backdrop") or {}, canvas.get("viewport")))
+                                    canvas.get("backdrop") or {}, canvas.get("viewport"), canvas))
             aref, ain = clip_audio_ref(sp)
             if aref == sp["source"] and abs(ain - sp["in"]) < 1e-4:
                 a_idx, a_local_in, asinfo = v_idx, local["in"], sinfo
@@ -365,10 +366,10 @@ def _render_chunked(timeline: dict[str, Any], out: Path, spans: Sequence[dict[st
             round(sp["timeline_start"] + (min(sp["out"], float(kw[1])) - sp["in"]) / sp["speed"], 4)]
            for sp in spans for kw in (sp["clip"].get("keep_windows") or ()) if min(sp["out"], float(kw[1])) > max(sp["in"], float(kw[0]))]
     flat = {**timeline, "sources": {**(timeline.get("sources") or {}), "__chunks": str(cat)},
-            "canvas": {**{k: v for k, v in canvas.items() if k not in {"backdrop", "viewport"}}, "fps": fps_str},
+            "canvas": {**{k: v for k, v in canvas.items() if k not in {"backdrop", "viewport", "color"}}, "fps": fps_str},
             "video": [{"id": "chunks", "source": "__chunks", "in": 0.0, "out": total, "audio": "keep" if any_orig_audio else "mute",
                        **({"keep_windows": kws} if kws else {})}]}
-    res = render_timeline(flat, out, base_dir=base_dir, work_dir=tmp, **kw)
+    res = render_timeline(flat, out, base_dir=base_dir, work_dir=tmp, _precomputed_voice_bal=pre_vbal, _precomputed_snr_db=pre_snr, **kw)
     res["warnings"] = list(dict.fromkeys([*warnings, *(res.get("warnings") or ())]))
     return res
 
@@ -385,6 +386,8 @@ def render_timeline(
     out_srt: str | Path | None = None,
     strict: bool = False,
     end_fade_s: float | None = None,
+    _precomputed_voice_bal: dict[str, Any] | None = None,
+    _precomputed_snr_db: float | None = None,
 ) -> dict[str, Any]:
     """Compile canonical `timeline.json` v3 into an MP4 (or WAV for `audio_only`)."""
     if not has_tool("ffmpeg"):
@@ -411,7 +414,7 @@ def render_timeline(
         tmp = Path(work_dir) if work_dir else Path(tmp_s)
         tmp.mkdir(parents=True, exist_ok=True)
         if len(spans) > _CHUNK_CLIPS and not audio_only:
-            return _render_chunked(timeline, out, spans, source_info, base_dir, canvas, (cw, ch), fps_frac, tmp,
+            return _render_chunked(timeline, out, spans, source_info, narrs, base_dir, canvas, (cw, ch), fps_frac, tmp,
                                    warnings=pre["warnings"], preview=preview, time_range=time_range, out_srt=out_srt,
                                    strict=strict, end_fade_s=end_fade_s)
 
@@ -430,7 +433,7 @@ def render_timeline(
                 vlbl = f"[vseg_{idx}]"
                 v_parts.append(_clip_vfilter(
                     f"[{src_to_idx[sp]}:v:0]", vlbl, span, source_info[sp], cw, ch, fps_str,
-                    frame_count(span["duration"], fps_frac), canvas.get("backdrop") or {}, canvas.get("viewport"),
+                    frame_count(span["duration"], fps_frac), canvas.get("backdrop") or {}, canvas.get("viewport"), canvas,
                 ))
                 v_concat.append(vlbl)
             cur_v = v_concat[0] if len(v_concat) == 1 else "[vcat]"
@@ -454,7 +457,8 @@ def render_timeline(
                 cur_v = "[vfad]"
 
         mix_cfg = timeline.get("mix") or {}
-        voice_bal = auto_balance_voice_gains(spans, narrs, timeline, base_dir) if mix_cfg.get("auto_balance_voices", True) else {"applied": False, "narration_scale": 1.0}
+        voice_bal = _precomputed_voice_bal if _precomputed_voice_bal is not None else (auto_balance_voice_gains(spans, narrs, timeline, base_dir) if mix_cfg.get("auto_balance_voices", True) else {"applied": False, "narration_scale": 1.0})
+        voice_bgm_snr = _precomputed_snr_db if _precomputed_snr_db is not None else measure_voice_bgm_snr_db(spans, narrs, timeline, base_dir, voice_bal=voice_bal)
         bal_narrs = [{**n, "gain": round(n["gain"] * voice_bal["narration_scale"], 4)} for n in narrs] if voice_bal.get("applied") else narrs
         a_parts, has_audio = _build_audio_graph(timeline, base_dir, spans, source_info, src_to_idx, bal_narrs, total_dur, inputs)
         t_lufs, t_tp = float(mix_cfg.get("target_lufs", -14.0)), float(mix_cfg.get("true_peak_dbtp", -1.5))
@@ -504,7 +508,7 @@ def render_timeline(
                         re_script.unlink(missing_ok=True)
             aac_report = correct_aac_true_peak(out, _reencode_audio, target_tp=t_tp, initial_target=init_tp)
 
-    return {"output": str(out), "canvas": {"width": cw, "height": ch, "fps": fps_str}, "duration_s": total_dur, "preview": preview, "loudness_plan": ln_plan, "aac_true_peak": aac_report, "voice_balance": voice_bal, "end_fade": {"start_s": fade_win[0], "duration_s": fade_win[1]} if fade_win else None, "warnings": pre["warnings"]}
+    return {"output": str(out), "canvas": {"width": cw, "height": ch, "fps": fps_str}, "duration_s": total_dur, "preview": preview, "loudness_plan": ln_plan, "aac_true_peak": aac_report, "voice_balance": voice_bal, "voice_bgm_snr_db": voice_bgm_snr, "end_fade": {"start_s": fade_win[0], "duration_s": fade_win[1]} if fade_win else None, "warnings": pre["warnings"]}
 
 
 def main(argv: Sequence[str] | None = None) -> int:

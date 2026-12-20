@@ -12,15 +12,17 @@ import importlib
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skills" / "video-recap" / "scripts"))
 
 import _models  # noqa: E402
+import _vision  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Inspect local runtime deps and optionally smoke-download verified ONNX models.")
+    parser = argparse.ArgumentParser(description="Inspect local runtime deps, download verified ONNX models, and run forward inference smoke.")
     parser.add_argument(
         "--download",
         nargs="*",
@@ -41,10 +43,21 @@ def main(argv: list[str] | None = None) -> int:
     for name in args.download or ():
         downloaded[name] = str(_models.ensure_model(name, allow_download=True))
 
+    inference: dict[str, Any] = {}
+    if deps.get("numpy") and deps.get("cv2"):
+        import numpy as np
+
+        dummy = np.full((360, 640, 3), 120, dtype=np.uint8)
+        faces, f_warns = _vision.detect_faces_bgr_with_status(dummy, allow_download=False)
+        inference["yunet"] = {"ok": not f_warns, "faces": len(faces), "warnings": f_warns}
+        persons, p_warns = _vision.detect_persons_bgr(dummy, allow_download=False)
+        inference["yolox_s"] = {"ok": not p_warns, "persons": len(persons), "warnings": p_warns}
+
     report = {
         "python": sys.version.split()[0],
         "deps": deps,
         "downloaded": downloaded,
+        "inference": inference,
         "cache": _models.model_status(),
     }
     print(json.dumps(report, ensure_ascii=False, indent=2))

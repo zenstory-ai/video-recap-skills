@@ -20,7 +20,7 @@
         "**/*"
       ],
       "maintainer": "worldwonderer",
-      "packageDigest": "6805ea80f71fd7f6cb9fe358934ff555386a46ab05eb9d6aa8581ec95f2fdf6a",
+      "packageDigest": "714d7cd0481faf0419ed477d9cd45f50c7f464991d912b0ec7c3113d21affe62",
       "path": "skills/video-recap",
       "publisher": "worldwonderer",
       "rebuildOn": [],
@@ -41,7 +41,7 @@
         "ffmpeg",
         "content-creation"
       ],
-      "version": "4.0.0"
+      "version": "4.1.0"
     },
     {
       "catalogMigration": true,

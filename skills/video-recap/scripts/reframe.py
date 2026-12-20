@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from _common import canvas_cover_aspect, has_tool, load_json, probe_media, resolve_source, run_cmd, save_json
-from _models import ensure_model
+from _vision import detect_faces_bgr_with_status, detect_persons_bgr
 
 __all__ = [
     "compute_clip_focus",
@@ -34,12 +34,15 @@ def _clamp(val: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, float(val)))
 
 
-def _extract_bgr_frames(video: Path, timestamps: Sequence[float]) -> list[Any]:
-    import cv2  # type: ignore[import-not-found]
+def _extract_bgr_frames(video: Path, timestamps: Sequence[float], *, crop: dict[str, Any] | None = None) -> tuple[list[Any], list[str]]:
+    try:
+        import cv2  # type: ignore[import-not-found]
+    except ImportError as exc:
+        return [], [f"vision_deps_missing: {exc}"]
 
     frames: list[Any] = []
     if not has_tool("ffmpeg"):
-        return frames
+        return frames, ["ffmpeg_unavailable"]
     with tempfile.TemporaryDirectory(prefix="vr_reframe_") as tmp:
         for idx, ts in enumerate(timestamps):
             img_p = Path(tmp) / f"f_{idx}.jpg"
@@ -51,8 +54,15 @@ def _extract_bgr_frames(video: Path, timestamps: Sequence[float]) -> list[Any]:
             if res.returncode == 0 and img_p.is_file():
                 arr = cv2.imread(str(img_p))
                 if arr is not None:
+                    if isinstance(crop, dict) and {"x", "y", "w", "h"} <= set(crop):
+                        fh, fw = arr.shape[:2]
+                        x0 = max(0, min(fw - 1, int(crop["x"])))
+                        y0 = max(0, min(fh - 1, int(crop["y"])))
+                        x1 = max(x0 + 1, min(fw, x0 + int(crop["w"])))
+                        y1 = max(y0 + 1, min(fh, y0 + int(crop["h"])))
+                        arr = arr[y0:y1, x0:x1]
                     frames.append(arr)
-    return frames
+    return frames, ([] if frames else ["no_frames_decoded"])
 
 
 def _sharpness_bands(frame_bgr: Any, bands: int = 5) -> list[float]:
@@ -80,63 +90,19 @@ def detect_frame_subjects(
     allow_download: bool = True,
     score_threshold: float = 0.6,
 ) -> dict[str, Any]:
-    """Run local YuNet face+landmark detector and optional lightweight pose/person box on one BGR frame."""
-    import cv2  # type: ignore[import-not-found]
-
-    h, w = frame_bgr.shape[:2]
-    faces: list[dict[str, Any]] = []
-    poses: list[dict[str, Any]] = []
-    sharpness = _sharpness_bands(frame_bgr)
-
+    """Run local YuNet face+landmark detector and ONNX Runtime YOLOX-s person detector on one BGR frame."""
+    warnings: list[str] = []
     try:
-        if hasattr(cv2, "utils") and hasattr(cv2.utils, "logging"):
-            cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)
-        yunet_path = ensure_model("yunet", allow_download=allow_download)
-        det = cv2.FaceDetectorYN.create(str(yunet_path), "", (w, h), score_threshold, 0.3, 50)
-        _ok, raw = det.detect(frame_bgr)
-        if raw is not None:
-            for row in raw:
-                x, y, bw, bh = float(row[0]) / w, float(row[1]) / h, float(row[2]) / w, float(row[3]) / h
-                re_x, re_y = float(row[4]) / w, float(row[5]) / h
-                le_x, le_y = float(row[6]) / w, float(row[7]) / h
-                rm_x, rm_y = float(row[10]) / w, float(row[11]) / h
-                lm_x, lm_y = float(row[12]) / w, float(row[13]) / h
-                score = float(row[14])
-                eye_cx, eye_cy = (re_x + le_x) / 2.0, (re_y + le_y) / 2.0
-                # Estimate local sharpness inside face box to reject blurry background/foreground faces.
-                ix0, iy0 = max(0, int(row[0])), max(0, int(row[1]))
-                ix1, iy1 = min(w, int(row[0] + row[2])), min(h, int(row[1] + row[3]))
-                f_roi = frame_bgr[iy0:iy1, ix0:ix1]
-                f_sharp = float(cv2.Laplacian(cv2.cvtColor(f_roi, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var()) if f_roi.size > 0 else 0.0
-                faces.append({
-                    "bbox": [round(x, 4), round(y, 4), round(bw, 4), round(bh, 4)],
-                    "score": round(score, 4),
-                    "eyes": [[round(re_x, 4), round(re_y, 4)], [round(le_x, 4), round(le_y, 4)]],
-                    "mouth": [[round(rm_x, 4), round(rm_y, 4)], [round(lm_x, 4), round(lm_y, 4)]],
-                    "eye_center": [round(eye_cx, 4), round(eye_cy, 4)],
-                    "sharpness": round(f_sharp, 2),
-                })
-    except Exception:  # noqa: BLE001
-        pass
+        sharpness = _sharpness_bands(frame_bgr)
+    except Exception as exc:  # noqa: BLE001
+        sharpness = []
+        warnings.append(f"sharpness_failed: {exc}")
 
-    # Optional lightweight person/head-shoulder bounding box via OpenCV HOG / YOLOX fallback when no faces found.
-    if not faces:
-        try:
-            hog = cv2.HOGDescriptor()
-            hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
-            rects, weights = hog.detectMultiScale(frame_bgr, winStride=(8, 8), padding=(4, 4), scale=1.08)
-            for (rx, ry, rw, rh), wt in zip(rects, weights):
-                if float(wt) >= 0.45:
-                    poses.append({
-                        "bbox": [round(rx / w, 4), round(ry / h, 4), round(rw / w, 4), round(rh / h, 4)],
-                        "head_shoulder_x": [round(rx / w, 4), round((rx + rw) / w, 4)],
-                        "head_y": round((ry + rh * 0.18) / h, 4),
-                        "score": round(float(wt), 4),
-                    })
-        except Exception:  # noqa: BLE001
-            pass
-
-    return {"faces": faces, "poses": poses, "sharpness_bands": sharpness}
+    faces, f_warns = detect_faces_bgr_with_status(frame_bgr, allow_download=allow_download, score_threshold=score_threshold)
+    persons, p_warns = detect_persons_bgr(frame_bgr, allow_download=allow_download)
+    warnings.extend(f_warns)
+    warnings.extend(p_warns)
+    return {"faces": faces, "poses": persons, "sharpness_bands": sharpness, "warnings": list(dict.fromkeys(warnings))}
 
 
 def _default_video_detector(
@@ -144,12 +110,54 @@ def _default_video_detector(
     timestamps: Sequence[float],
     *,
     allow_download: bool = True,
+    crop: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    try:
-        frames = _extract_bgr_frames(video, timestamps)
-    except ImportError:
-        return []
+    frames, warns = _extract_bgr_frames(video, timestamps, crop=crop)
+    if not frames:
+        return [{"faces": [], "poses": [], "sharpness_bands": [], "warnings": warns}]
     return [detect_frame_subjects(fr, allow_download=allow_download) for fr in frames]
+
+
+def _remap_det_to_crop(det: dict[str, Any], crop: dict[str, Any], src_w: int, src_h: int) -> dict[str, Any]:
+    """Project full-source normalized detections into `crop`-local normalized `[0..1]` space."""
+    if src_w <= 0 or src_h <= 0:
+        return det
+    cx0, cy0, cw, ch = float(crop["x"]) / src_w, float(crop["y"]) / src_h, float(crop["w"]) / src_w, float(crop["h"]) / src_h
+    if cw <= 0 or ch <= 0:
+        return det
+
+    def _rx(v: float) -> float:
+        return _clamp((v - cx0) / cw, 0.0, 1.0)
+
+    def _ry(v: float) -> float:
+        return _clamp((v - cy0) / ch, 0.0, 1.0)
+
+    def _rbox(b: Sequence[float]) -> list[float] | None:
+        x0, y0 = _rx(float(b[0])), _ry(float(b[1]))
+        x1, y1 = _rx(float(b[0]) + float(b[2])), _ry(float(b[1]) + float(b[3]))
+        return [round(x0, 4), round(y0, 4), round(x1 - x0, 4), round(y1 - y0, 4)] if (x1 > x0 and y1 > y0) else None
+
+    faces_out = []
+    for f in det.get("faces") or ():
+        rb = _rbox(f["bbox"])
+        if not rb:
+            continue
+        nf = dict(f, bbox=rb)
+        if f.get("eye_center"):
+            nf["eye_center"] = [round(_rx(float(f["eye_center"][0])), 4), round(_ry(float(f["eye_center"][1])), 4)]
+        faces_out.append(nf)
+    poses_out = []
+    for p in det.get("poses") or ():
+        rb = _rbox(p["bbox"])
+        if not rb:
+            continue
+        np_ = dict(p, bbox=rb)
+        if p.get("head_shoulder_x"):
+            np_["head_shoulder_x"] = [round(_rx(float(p["head_shoulder_x"][0])), 4), round(_rx(float(p["head_shoulder_x"][1])), 4)]
+        if p.get("head_y") is not None:
+            np_["head_y"] = round(_ry(float(p["head_y"])), 4)
+        poses_out.append(np_)
+    return {**det, "faces": faces_out, "poses": poses_out}
 
 
 def _face_area(face: dict[str, Any]) -> float:
@@ -213,6 +221,7 @@ def compute_clip_focus(
     mode = "fallback"
 
     for det in detections:
+        warnings.extend(str(w) for w in (det.get("warnings") or ()))
         faces = det.get("faces") or ()
         poses = det.get("poses") or ()
         sharp_bands = det.get("sharpness_bands") or ()
@@ -255,9 +264,9 @@ def compute_clip_focus(
             mode = "face_eye_centered"
             continue
 
-        # No-face path: use sharp pose/head-shoulder if present; reject blurry foreground edges via sharpness bands.
+        # No-face path: use sharp ONNX person/head-shoulder box; reject blurry foreground silhouettes via sharpness.
         if poses:
-            best_p = max(poses, key=lambda p: float(p.get("score", 0.5)))
+            best_p = max(poses, key=lambda p: float(p.get("score", 0.5)) * (max(1.0, float(p.get("sharpness", 20.0))) ** 0.35))
             px0, px1 = best_p.get("head_shoulder_x") or (best_p["bbox"][0], best_p["bbox"][0] + best_p["bbox"][2])
             pcx = _clamp_for_head_shoulder((float(px0) + float(px1)) / 2.0, (float(px0), float(px1)), win_w)
             pcy = _clamp(float(best_p.get("head_y", 0.36)) + 0.08, 0.28, 0.60)
@@ -306,6 +315,38 @@ def _shot_bucket(cuts: Sequence[float], t: float) -> int:
     return bisect.bisect_right(cuts, t) if cuts else -1
 
 
+def _split_clips_on_native_cuts(video: list[dict[str, Any]], cuts_map: dict[str, list[float]], *, min_sub_dur: float = 0.6) -> tuple[list[dict[str, Any]], int]:
+    out: list[dict[str, Any]] = []
+    splits = 0
+    for clip in video:
+        hint = clip.get("reframe_hint") or {}
+        if bool(clip.get("locked")) or bool(hint.get("locked")):
+            out.append(clip)
+            continue
+        sref, c_in, c_out = str(clip["source"]), float(clip["in"]), float(clip["out"])
+        pts = [c_in]
+        for c in sorted(cuts_map.get(sref, ())):
+            if c - pts[-1] >= min_sub_dur and c_out - c >= min_sub_dur:
+                pts.append(c)
+        if len(pts) == 1:
+            out.append(clip)
+            continue
+        pts.append(c_out)
+        base_id = str(clip.get("id") or "clip")
+        base_ain = float(clip["audio_in"]) if clip.get("audio_in") is not None else None
+        for k in range(len(pts) - 1):
+            sub = json.loads(json.dumps(clip))
+            sub["id"] = f"{base_id}_s{k + 1}"
+            sub["in"], sub["out"] = round(pts[k], 4), round(pts[k + 1], 4)
+            if base_ain is not None:
+                sub["audio_in"] = round(base_ain + (pts[k] - c_in), 4)
+            if k > 0:
+                sub.pop("same_camera_join", None)
+            out.append(sub)
+        splits += len(pts) - 2
+    return out, splits
+
+
 def reframe_timeline(
     timeline: dict[str, Any],
     *,
@@ -314,6 +355,7 @@ def reframe_timeline(
     trim_bottom_ratio: float = 0.0,
     samples_per_clip: int = 3,
     allow_download: bool = True,
+    split_on_cuts: bool = False,
     detector_fn: Callable[[Path, Sequence[float]], list[dict[str, Any]]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Refine static per-clip portrait `focus` (and optional subtitle-only bottom trim crop) across timeline.json."""
@@ -325,54 +367,80 @@ def reframe_timeline(
         aspect = cw / max(1.0, ch)
 
     cuts_map = _cuts_by_source(probe_path, tl)
+    splits_applied = 0
+    if split_on_cuts and cuts_map:
+        tl["video"], splits_applied = _split_clips_on_native_cuts(list(tl.get("video") or ()), cuts_map)
+
     src_info: dict[str, dict[str, Any]] = {}
     clip_results: list[dict[str, Any]] = []
-    det_call = detector_fn or (lambda p, ts: _default_video_detector(p, ts, allow_download=allow_download))
+    top_warnings: list[str] = []
 
     for idx, clip in enumerate(tl.get("video") or ()):
         sref = str(clip["source"])
         spath = resolve_source(tl, sref, base_dir)
         if sref not in src_info:
             src_info[sref] = probe_media(spath) if spath.is_file() else {"width": 1920, "height": 1080}
-        sw = int(src_info[sref].get("width") or 1920)
-        sh = int(src_info[sref].get("height") or 1080)
+        raw_w = int(src_info[sref].get("width") or 1920)
+        raw_h = int(src_info[sref].get("height") or 1080)
+        sw, eff_h = raw_w, raw_h
 
         hint = dict(clip.get("reframe_hint") or {})
+        c_in, c_out = float(clip["in"]), float(clip["out"])
+        if bool(clip.get("locked")) or bool(hint.get("locked")):
+            kept_f = list(clip["focus"]) if isinstance(clip.get("focus"), list) and len(clip["focus"]) == 2 else [0.5, 0.38]
+            clip_results.append({
+                "index": idx, "clip_id": clip.get("id", f"v{idx + 1}"), "source": sref,
+                "shot": _shot_bucket(cuts_map.get(sref, ()), (c_in + c_out) / 2.0),
+                "same_camera_join": bool(clip.get("same_camera_join")), "locked": True,
+                "keep": str(hint.get("keep") or "auto"), "focus": kept_f, "mode": "locked", "warnings": [],
+            })
+            continue
+
         trim_b = float(hint.get("crop_bottom", trim_bottom_ratio))
-        eff_h = sh
-        # Only allow crop when explicitly trimming bottom burned-in subtitles; never zoom in arbitrarily.
         if trim_b > 0.0 and not clip.get("crop"):
-            eff_h = max(2, int(round(sh * (1.0 - min(0.35, trim_b)))) // 2 * 2)
-            clip["crop"] = {"x": 0, "y": 0, "w": sw, "h": eff_h}
+            eff_h = max(2, int(round(raw_h * (1.0 - min(0.35, trim_b)))) // 2 * 2)
+            clip["crop"] = {"x": 0, "y": 0, "w": raw_w, "h": eff_h}
         elif clip.get("crop"):
             sw, eff_h = int(clip["crop"]["w"]), int(clip["crop"]["h"])
 
-        c_in, c_out = float(clip["in"]), float(clip["out"])
         n_samp = max(1, int(samples_per_clip))
         ts = [round(c_in + (c_out - c_in) * (k + 0.5) / n_samp, 4) for k in range(n_samp)]
-        dets = det_call(spath, ts)
+        active_crop = clip.get("crop") if isinstance(clip.get("crop"), dict) else None
+        if detector_fn is not None:
+            dets = detector_fn(spath, ts)
+            if active_crop:
+                dets = [_remap_det_to_crop(d, active_crop, raw_w, raw_h) for d in dets]
+        else:
+            dets = _default_video_detector(spath, ts, allow_download=allow_download, crop=active_crop)
 
         prev_f = tuple(clip["focus"]) if isinstance(clip.get("focus"), list) and len(clip["focus"]) == 2 else (0.5, 0.38)
         res = compute_clip_focus(dets, aspect_ratio=aspect, src_aspect=sw / max(1.0, float(eff_h)), semantic_hint=hint, fallback_focus=prev_f)
+        clip_warns = list(res["warnings"])
+        inner_cuts = [round(c, 3) for c in cuts_map.get(sref, ()) if c_in + 0.15 < c < c_out - 0.15]
+        if inner_cuts and not split_on_cuts:
+            clip_warns.append(f"clip_spans_native_cut: internal cut(s) at {inner_cuts}; re-run with --split-on-cuts or split manually")
+        top_warnings.extend(clip_warns)
         clip["focus"] = res["focus"]
         clip_results.append({
             "index": idx, "clip_id": clip.get("id", f"v{idx + 1}"), "source": sref,
             "shot": _shot_bucket(cuts_map.get(sref, ()), (c_in + c_out) / 2.0),
-            "same_camera_join": bool(clip.get("same_camera_join")),
+            "same_camera_join": bool(clip.get("same_camera_join")), "locked": False,
             "keep": str(hint.get("keep") or "auto"),
-            "focus": list(res["focus"]), "mode": res["mode"], "warnings": res["warnings"],
+            "focus": list(res["focus"]), "mode": res["mode"], "warnings": clip_warns,
         })
 
-    # Same-camera jump-cut & cross-cut return static alignment: lock shared focus across identical camera setups!
+    # Same-camera jump-cut & cross-cut return static alignment (skip locked clips).
     groups: dict[tuple[Any, ...], list[int]] = {}
     last_group_key: tuple[Any, ...] | None = None
     for row in clip_results:
+        if row.get("locked"):
+            last_group_key = None
+            continue
         if row["same_camera_join"] and last_group_key is not None:
             gkey = last_group_key
         elif row["shot"] >= 0:
             gkey = ("shot", row["source"], row["shot"], row["keep"])
         else:
-            # Cross-cut return heuristic when probe cuts absent: quantize coarse horizontal bin (width 0.16).
             gkey = ("bin", row["source"], row["keep"], int(math.floor(row["focus"][0] / 0.16)))
         groups.setdefault(gkey, []).append(row["index"])
         last_group_key = gkey
@@ -383,7 +451,6 @@ def reframe_timeline(
             continue
         xs = [clip_results[i]["focus"][0] for i in indices]
         ys = [clip_results[i]["focus"][1] for i in indices]
-        # Only fuse cross-cut return bins when detections are genuinely near the same camera framing.
         if max(xs) - min(xs) <= 0.12 or any(clip_results[i]["same_camera_join"] for i in indices):
             locked = [round(statistics.median(xs), 4), round(statistics.median(ys), 4)]
             for i in indices:
@@ -392,15 +459,19 @@ def reframe_timeline(
                 clip_results[i]["aligned_static"] = True
             aligned_groups += 1
 
-    return tl, {"aspect_ratio": round(aspect, 4), "aligned_groups": aligned_groups, "clips": clip_results}
+    return tl, {
+        "aspect_ratio": round(aspect, 4), "aligned_groups": aligned_groups,
+        "splits_applied": splits_applied, "warnings": list(dict.fromkeys(top_warnings)), "clips": clip_results,
+    }
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Refine static portrait focus on timeline.json using YuNet + lightweight pose.")
+    parser = argparse.ArgumentParser(description="Refine static portrait focus on timeline.json using YuNet + ONNX YOLOX-s.")
     parser.add_argument("timeline", help="Input timeline.json path.")
-    parser.add_argument("--probe", help="Optional probe.json path for same-shot / return-shot alignment.")
+    parser.add_argument("--probe", help="Optional probe.json path for same-shot alignment & native cut checks.")
     parser.add_argument("--trim-bottom", type=float, default=0.0, help="Optional bottom crop ratio (0..0.35) only to strip burned-in subtitles.")
     parser.add_argument("--samples", type=int, default=3, help="Frames sampled per clip for static median focus.")
+    parser.add_argument("--split-on-cuts", action="store_true", help="Split clips that span interior native cuts from --probe so each shot frames independently.")
     parser.add_argument("--no-download", action="store_true", help="Do not download missing ONNX model weights.")
     parser.add_argument("--out", help="Output timeline.json path (defaults to input path).")
     parser.add_argument("--report", help="Optional report JSON path.")
@@ -410,9 +481,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     reframed, report = reframe_timeline(
         load_json(tl_path), base_dir=tl_path.parent, probe_path=args.probe,
         trim_bottom_ratio=args.trim_bottom, samples_per_clip=args.samples,
-        allow_download=not args.no_download,
+        allow_download=not args.no_download, split_on_cuts=args.split_on_cuts,
     )
     save_json(args.out or tl_path, reframed)
+    for w in report.get("warnings") or ():
+        sys.stderr.write(f"reframe warning: {w}\n")
     if args.report:
         save_json(args.report, report)
     else:

@@ -16,11 +16,16 @@ from _models import ensure_model
 __all__ = [
     "choose_safe_text_rect",
     "detect_faces_bgr",
+    "detect_faces_bgr_with_status",
     "detect_faces_in_video",
+    "detect_persons_bgr",
     "detect_timeline_faces_at",
     "extract_bgr_frame",
     "map_source_box_to_canvas",
 ]
+
+_YOLOX_SESSIONS: dict[str, Any] = {}
+_YOLOX_GRID_CACHE: tuple[Any, Any] | None = None
 
 
 def extract_bgr_frame(video_path: str | Path, t_s: float) -> Any | None:
@@ -43,32 +48,32 @@ def extract_bgr_frame(video_path: str | Path, t_s: float) -> Any | None:
     return None
 
 
-def detect_faces_bgr(
+def detect_faces_bgr_with_status(
     frame_bgr: Any,
     *,
     allow_download: bool = True,
     score_threshold: float = 0.6,
-) -> list[dict[str, Any]]:
-    """Detect normalized `[0..1]` faces + eye/mouth landmarks using cached OpenCV Zoo YuNet."""
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Detect normalized `[0..1]` faces + eye/mouth landmarks using cached OpenCV Zoo YuNet; return `(faces, warnings)`."""
     if frame_bgr is None:
-        return []
+        return [], ["frame_unavailable"]
     try:
         import cv2  # type: ignore[import-not-found]
     except ImportError:
-        return []
+        return [], ["yunet_unavailable: opencv-python-headless (cv2) not installed"]
     h, w = frame_bgr.shape[:2]
     if h <= 0 or w <= 0:
-        return []
+        return [], ["invalid_frame_dimensions"]
     try:
         if hasattr(cv2, "utils") and hasattr(cv2.utils, "logging"):
             cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)
         yunet_path = ensure_model("yunet", allow_download=allow_download)
         det = cv2.FaceDetectorYN.create(str(yunet_path), "", (w, h), score_threshold, 0.3, 50)
         _ok, raw = det.detect(frame_bgr)
-    except Exception:  # noqa: BLE001
-        return []
+    except Exception as exc:  # noqa: BLE001
+        return [], [f"yunet_inference_failed: {exc}"]
     if raw is None:
-        return []
+        return [], []
     out: list[dict[str, Any]] = []
     for row in raw:
         x, y, bw, bh = float(row[0]) / w, float(row[1]) / h, float(row[2]) / w, float(row[3]) / h
@@ -77,6 +82,10 @@ def detect_faces_bgr(
         rm_x, rm_y = float(row[10]) / w, float(row[11]) / h
         lm_x, lm_y = float(row[12]) / w, float(row[13]) / h
         mouth_w = math.hypot(lm_x - rm_x, lm_y - rm_y)
+        ix0, iy0 = max(0, int(row[0])), max(0, int(row[1]))
+        ix1, iy1 = min(w, int(row[0] + row[2])), min(h, int(row[1] + row[3]))
+        f_roi = frame_bgr[iy0:iy1, ix0:ix1]
+        f_sharp = float(cv2.Laplacian(cv2.cvtColor(f_roi, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var()) if f_roi.size > 0 else 0.0
         out.append({
             "bbox": [round(x, 4), round(y, 4), round(bw, 4), round(bh, 4)],
             "score": round(float(row[14]), 4),
@@ -84,8 +93,116 @@ def detect_faces_bgr(
             "mouth": [[round(rm_x, 4), round(rm_y, 4)], [round(lm_x, 4), round(lm_y, 4)]],
             "eye_center": [round((re_x + le_x) / 2.0, 4), round((re_y + le_y) / 2.0, 4)],
             "mouth_width_ratio": round(mouth_w / max(1e-4, bw), 4),
+            "sharpness": round(f_sharp, 2),
         })
-    return out
+    return out, []
+
+
+def detect_faces_bgr(
+    frame_bgr: Any,
+    *,
+    allow_download: bool = True,
+    score_threshold: float = 0.6,
+) -> list[dict[str, Any]]:
+    """Detect normalized `[0..1]` faces + eye/mouth landmarks using cached OpenCV Zoo YuNet."""
+    return detect_faces_bgr_with_status(frame_bgr, allow_download=allow_download, score_threshold=score_threshold)[0]
+
+
+def _yolox_grids_strides(np_mod: Any) -> tuple[Any, Any]:
+    global _YOLOX_GRID_CACHE
+    if _YOLOX_GRID_CACHE is None:
+        grids, strides = [], []
+        for st in (8, 16, 32):
+            g = 640 // st
+            xv, yv = np_mod.meshgrid(np_mod.arange(g), np_mod.arange(g))
+            grids.append(np_mod.stack((xv, yv), 2).reshape(-1, 2))
+            strides.append(np_mod.full((g * g, 1), st, dtype=np_mod.float32))
+        _YOLOX_GRID_CACHE = (np_mod.concatenate(grids, 0).astype(np_mod.float32), np_mod.concatenate(strides, 0))
+    return _YOLOX_GRID_CACHE
+
+
+def _nms_xyxy(boxes: Any, scores: Any, iou_thr: float) -> list[int]:
+    order = scores.argsort()[::-1]
+    keep: list[int] = []
+    while order.size > 0:
+        i = int(order[0])
+        keep.append(i)
+        if order.size == 1:
+            break
+        rest = order[1:]
+        xx0, yy0 = boxes[rest, 0].clip(min=boxes[i, 0]), boxes[rest, 1].clip(min=boxes[i, 1])
+        xx1, yy1 = boxes[rest, 2].clip(max=boxes[i, 2]), boxes[rest, 3].clip(max=boxes[i, 3])
+        inter = (xx1 - xx0).clip(min=0.0) * (yy1 - yy0).clip(min=0.0)
+        area_i = max(1e-6, float((boxes[i, 2] - boxes[i, 0]) * (boxes[i, 3] - boxes[i, 1])))
+        areas = ((boxes[rest, 2] - boxes[rest, 0]) * (boxes[rest, 3] - boxes[rest, 1])).clip(min=1e-6)
+        order = rest[(inter / (area_i + areas - inter)) <= iou_thr]
+    return keep
+
+
+def detect_persons_bgr(
+    frame_bgr: Any,
+    *,
+    allow_download: bool = True,
+    score_threshold: float = 0.45,
+    nms_iou: float = 0.45,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Run ONNX Runtime YOLOX-s person detection (COCO class 0); return `(persons, warnings)` without silent swallowing."""
+    if frame_bgr is None:
+        return [], ["frame_unavailable"]
+    try:
+        import cv2  # type: ignore[import-not-found]
+        import numpy as np  # type: ignore[import-not-found]
+        import onnxruntime as ort  # type: ignore[import-not-found]
+    except ImportError as exc:
+        return [], [f"yolox_s_unavailable: {exc}"]
+    h, w = frame_bgr.shape[:2]
+    if h <= 0 or w <= 0:
+        return [], ["invalid_frame_dimensions"]
+    try:
+        model_p = str(ensure_model("yolox_s", allow_download=allow_download))
+        sess = _YOLOX_SESSIONS.get(model_p)
+        if sess is None:
+            sess = ort.InferenceSession(model_p, providers=["CPUExecutionProvider"])
+            _YOLOX_SESSIONS[model_p] = sess
+        scale = min(640.0 / h, 640.0 / w)
+        nw, nh = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
+        canvas = np.full((640, 640, 3), 114.0, dtype=np.float32)
+        canvas[:nh, :nw] = cv2.resize(frame_bgr, (nw, nh)).astype(np.float32)
+        in_name = sess.get_inputs()[0].name
+        raw = sess.run(None, {in_name: canvas.transpose(2, 0, 1)[None, ...]})[0][0]
+    except Exception as exc:  # noqa: BLE001
+        return [], [f"yolox_s_inference_failed: {exc}"]
+
+    grids, strides = _yolox_grids_strides(np)
+    scores = raw[:, 4] * raw[:, 5]
+    mask = scores >= float(score_threshold)
+    if not bool(np.any(mask)):
+        return [], []
+    sel = raw[mask]
+    sel_scores = scores[mask]
+    cxy = (sel[:, :2] + grids[mask]) * strides[mask] / scale
+    wh = np.exp(sel[:, 2:4]) * strides[mask] / scale
+    x0 = np.clip(cxy[:, 0] - wh[:, 0] / 2.0, 0.0, float(w))
+    y0 = np.clip(cxy[:, 1] - wh[:, 1] / 2.0, 0.0, float(h))
+    x1 = np.clip(cxy[:, 0] + wh[:, 0] / 2.0, 0.0, float(w))
+    y1 = np.clip(cxy[:, 1] + wh[:, 1] / 2.0, 0.0, float(h))
+    xyxy = np.stack((x0, y0, x1, y1), axis=1)
+    out: list[dict[str, Any]] = []
+    for k in _nms_xyxy(xyxy, sel_scores, nms_iou):
+        bx0, by0, bx1, by1 = float(xyxy[k, 0]), float(xyxy[k, 1]), float(xyxy[k, 2]), float(xyxy[k, 3])
+        if bx1 - bx0 < 4.0 or by1 - by0 < 4.0:
+            continue
+        roi = frame_bgr[int(by0):max(int(by0) + 1, int(by1)), int(bx0):max(int(bx0) + 1, int(bx1))]
+        sharp = float(cv2.Laplacian(cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var()) if roi.size > 0 else 0.0
+        nx0, ny0, nw_n, nh_n = bx0 / w, by0 / h, (bx1 - bx0) / w, (by1 - by0) / h
+        out.append({
+            "bbox": [round(nx0, 4), round(ny0, 4), round(nw_n, 4), round(nh_n, 4)],
+            "head_shoulder_x": [round(nx0, 4), round(min(1.0, nx0 + nw_n), 4)],
+            "head_y": round(min(1.0, ny0 + nh_n * 0.18), 4),
+            "score": round(float(sel_scores[k]), 4),
+            "sharpness": round(sharp, 2),
+        })
+    return out, []
 
 
 def detect_faces_in_video(
@@ -178,6 +295,14 @@ def _iou_area(a: dict[str, float], b: dict[str, float]) -> float:
     return max(0.0, x1 - x0) * max(0.0, y1 - y0)
 
 
+def _norm_avoid_rect(item: Any) -> dict[str, float] | None:
+    if isinstance(item, dict) and {"x", "y", "w", "h"} <= set(item):
+        return {k: float(item[k]) for k in ("x", "y", "w", "h")}
+    if isinstance(item, (list, tuple)) and len(item) == 4:
+        return {"x": float(item[0]), "y": float(item[1]), "w": float(item[2]), "h": float(item[3])}
+    return None
+
+
 def choose_safe_text_rect(
     kind: str,
     face_boxes: Sequence[Sequence[float]] = (),
@@ -185,8 +310,9 @@ def choose_safe_text_rect(
     occupied_rects: Sequence[dict[str, float]] = (),
     *,
     preferred_side: str = "auto",
+    avoid_rects: Sequence[Any] = (),
 ) -> dict[str, Any]:
-    """Choose a generic kinetic-text rect avoiding faces (eyes/mouth), bottom subtitles, and peer overlays."""
+    """Choose a generic kinetic-text rect avoiding faces (eyes/mouth), bottom subtitles, logos/avoid_rects, and peers."""
     sub_top = float(safe_y[0]) if (isinstance(safe_y, (list, tuple)) and len(safe_y) == 2) else 0.74
     sub_limit = max(0.32, sub_top - 0.03)
     size_by_kind = {
@@ -219,18 +345,27 @@ def choose_safe_text_rect(
         for b in face_boxes if len(b) == 4
     ]
     sub_rect = {"x": 0.0, "y": sub_top, "w": 1.0, "h": max(0.02, 1.0 - sub_top)}
+    explicit_avoids = [r for r in (_norm_avoid_rect(a) for a in avoid_rects) if r is not None]
+    # Mild default corner-logo penalty for outer 5% corners (broadcast watermarks / platform marks).
+    corner_zones = (
+        {"x": 0.0, "y": 0.0, "w": 0.05, "h": 0.05}, {"x": 0.95, "y": 0.0, "w": 0.05, "h": 0.05},
+        {"x": 0.0, "y": 0.95, "w": 0.05, "h": 0.05}, {"x": 0.95, "y": 0.95, "w": 0.05, "h": 0.05},
+    )
 
-    best_slot, best_rect, best_cost, best_face_ov, best_sub_ov = candidates[0][0], candidates[0][1], 1e9, 0.0, 0.0
+    best_slot, best_rect, best_cost, best_face_ov, best_sub_ov, best_avoid_ov = candidates[0][0], candidates[0][1], 1e9, 0.0, 0.0, 0.0
     for slot_name, rect in candidates:
         face_ov = sum(_iou_area(rect, fb) for fb in padded_faces)
         sub_ov = _iou_area(rect, sub_rect)
         peer_ov = sum(_iou_area(rect, oc) for oc in occupied_rects if isinstance(oc, dict) and {"x", "y", "w", "h"} <= set(oc))
-        cost = face_ov * 100.0 + sub_ov * 200.0 + peer_ov * 40.0
+        avoid_ov = sum(_iou_area(rect, av) for av in explicit_avoids)
+        corner_ov = sum(_iou_area(rect, cz) for cz in corner_zones)
+        cost = face_ov * 100.0 + sub_ov * 200.0 + avoid_ov * 120.0 + peer_ov * 40.0 + corner_ov * 10.0
         if cost < best_cost - 1e-9:
-            best_slot, best_rect, best_cost, best_face_ov, best_sub_ov = slot_name, rect, cost, face_ov, sub_ov
+            best_slot, best_rect, best_cost, best_face_ov, best_sub_ov, best_avoid_ov = slot_name, rect, cost, face_ov, sub_ov, avoid_ov
     return {
         "slot": best_slot,
         "rect": best_rect,
         "face_clear": best_face_ov < 1e-4,
         "subtitle_clear": best_sub_ov < 1e-4,
+        "avoid_clear": best_avoid_ov < 1e-4,
     }

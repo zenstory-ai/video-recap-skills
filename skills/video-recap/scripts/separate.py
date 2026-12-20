@@ -247,7 +247,10 @@ def separate_vocals(
         audio_key = f"{target_sid}_vocals"
         tl.setdefault("sources", {})[audio_key] = str(guarded_dest.resolve())
         for clip in tl.get("video") or ():
-            if clip.get("source") == target_sid and str(clip.get("audio", "keep")) != "mute":
+            if bool(clip.get("locked")) or str(clip.get("audio", "keep")).lower() == "mute":
+                continue
+            eff_audio_src = str(clip.get("audio_source") or clip.get("source") or "")
+            if eff_audio_src == target_sid:
                 clip["audio_source"] = audio_key
         save_json(tl_p, tl)
         timeline_updated = True
