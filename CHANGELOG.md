@@ -10,6 +10,14 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- 修复剪映草稿非对称裁切偏移、配乐越界黑尾、非零入点循环缺口、双行花字反序和直通 Alpha MOV 渐变过亮。新增原生 MP4 帧数核验及 AAC 起始补偿检查，可无损另存修正副本。
+
+### Changed
+
+- 剪映按主画面终点截短各轨并提示。显式指定响度或真峰时默认播放标准混音，静音保留分轨，可用 `--audio-mode editable` 直接混剪。macOS 的 `--no-bundle-media` 优先克隆本地素材，不能克隆时复制。
+
 ## [1.1.0] - 2026-12-20
 
 **真实视觉/音频能力闭环、单文件看片对比页与实战剪辑工艺深化版本**：补齐 v1.0 全部工程断链（真 `onnxruntime` YOLOX-s 人物检测、带 `crop` 坐标系、剪映横转竖导出、长片分块响度拉齐、`beats.py` 频谱卡点与副歌切段、动态花字接入 Remotion、双色字幕与安全去雾），新增零依赖单文件 `out/qa/report.html` 看片与 A/B 盲评页，并将大量实战剪辑 Know-How 沉淀进工具与四大 Playbook / Craft。

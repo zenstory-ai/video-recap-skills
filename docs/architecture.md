@@ -17,7 +17,7 @@
 
 - **单总入口 + 四层解耦**：`skills/video-recap/SKILL.md` 只负责片型路由、风险自检、单文档约定与统一契约；具体剪辑打法按需加载 `references/playbooks/`（`montage-short`、`dialogue-fastcut`、`commentary-short`、`long-form-recap`）与 `references/craft/`。
 - **开箱即用主依赖 + 本地小模型缓存**：`pyproject.toml` 正式声明主依赖（`numpy`、`scipy`、`opencv-python-headless`、`onnxruntime`、`demucs`、`Pillow`）；轻量 Apache-2.0/MIT 开源 ONNX 权重由 `_models.py` 首次按 SHA-256 自动下载到本机缓存目录（默认 `~/.cache/video-recap/models`），大文件不进 git。
-- **核心与配套单向隔离**：核心模块（`_common.py`、`_audio.py`、`_subtitles.py`、`_models.py`、`_vision.py`、`_qc_probes.py` 及 6 支核心 CLI）不导入配套工具（`export_jianying.py`、`packaging.py`、`plan.py`、`separate.py`、`beats.py`、`tighten.py`、`reframe.py`）；配套工具之间互不导入，统一通过 `timeline.json` 交接。
+- **核心与配套单向隔离**：核心模块（`_common.py`、`_audio.py`、`_subtitles.py`、`_models.py`、`_vision.py`、`_qc_probes.py` 及 6 支核心 CLI）不导入配套工具（`export_jianying.py`、`packaging.py`、`plan.py`、`separate.py`、`beats.py`、`tighten.py`、`reframe.py`）；配套工具之间互不导入，统一通过 `timeline.json` 交接。剪映导出器的私有模块 `_jy_media.py` 负责素材打包、透明度转换、调用 `render.py --audio-only` 和成片核验。
 - **技能彼此自包含**：`skills/video-recap/` 与 `skills/video-reference/` 均可独立拷贝安装，互不导入或引用对方路径。
 
 ## 模块划分
@@ -35,5 +35,5 @@
 运行 `python3 scripts/test.py orchestrator` 自动核验以下约束：
 
 - **技能文档预算**：单份 `SKILL.md <= 4,300` 字符、单份参考 `<= 2,500` 字符、全仓 `skills/**/*.md <= 26,000` 字符。
-- **运行时 Python 预算**：单文件 `<= 550` 行、全仓 `skills/*/scripts/**/*.py <= 8,800` 行、单技能 `<= 20` 个 `.py` 文件、环境变量总数 `<= 25` 个。
+- **运行时 Python 预算**：单文件 `<= 550` 行、全仓 `skills/*/scripts/**/*.py <= 9,000` 行、单技能 `<= 20` 个 `.py` 文件、环境变量总数 `<= 25` 个。
 - **隔离与代码规范**：禁止跨技能导入或路径引用、技能内 import 图无环、核心模块不导入配套工具、所有脚本可在 `python -I` 隔离拷贝下独立导入、所有文本 I/O 显式指定 `encoding="utf-8"`。

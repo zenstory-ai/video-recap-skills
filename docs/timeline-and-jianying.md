@@ -78,7 +78,7 @@ All top-level fields except `schema_version`, `canvas`, `sources`, and `video` a
 
 ```bash
 python3 skills/video-recap/scripts/export_jianying.py timeline.json --out-dir out/jianying_draft
-# Optional: skip media copying only when paths stay fixed on the same machine
+# Prefer filesystem clones on macOS or external paths elsewhere
 python3 skills/video-recap/scripts/export_jianying.py timeline.json --out-dir out/jianying_draft --no-bundle-media
 ```
 
@@ -89,7 +89,7 @@ python3 skills/video-recap/scripts/export_jianying.py timeline.json --out-dir ou
 - narration, BGM, and SFX exported as separate audio tracks; base video clips and image/animated-video overlays exported as video tracks; subtitles exported as `type: subtitle` text tracks with UTF-16 character ranges;
 - native `KFTypeVolume` keyframes (from `_audio.py::ducking_keyframes`) and split BGM loops remain editable;
 - framing & kinetic export: `video[].crop` / `focus` and `canvas.viewport.fit` map to JianYing `clip.scale`, `clip.transform`, and `material.crop`; `overlays[].kinetic` maps to native editable text segments; not exported: overlay `fade_in` / `fade_out` / `motion`, and every `subtitle_style` field except `safe_y` (subtitles are plain white text with no line wrapping or trailing-punctuation stripping);
-- half-open interval allocation: adjacent segments reuse a track, while overlapping video/overlay/text material moves to a numbered sibling track (`flag: 0` on first track of each type, `flag: 2` on additional tracks).
+- half-open interval allocation: adjacent segments reuse a track, while overlapping video/overlay/text material moves to a numbered sibling track.
 
 The upstream README's “verified with 剪映 v10.1.0” is an application smoke-test claim; embedded `5.9.5-beta1` is the upstream JSON template profile, not a claim that this project installs or emulates 剪映 5.9.5.
 
@@ -103,7 +103,13 @@ Resources/local/audio/
 Resources/local/image/
 ```
 
-Material paths in `draft_content.json` use JianYing's `##_draftpath_placeholder_…_##/Resources/local/...` form, indexed in `draft_meta_info.json` with `file_Path`, `metetype` (`video` / `music` / `photo`), ID, the copied file's MD5 (recorded only, not used for dedup), duration, dimensions, and timestamps. Missing media is reported honestly as external references rather than falsely marked bundled. `--no-bundle-media` skips copying when JianYing can directly access local paths. Existing non-empty draft folders are never overwritten (a numbered sibling is created instead), and staging + atomic rename prevents publishing half-written drafts.
+Material paths in `draft_content.json` use JianYing's `##_draftpath_placeholder_…_##/Resources/local/...` form, indexed in `draft_meta_info.json` with `file_Path`, `metetype` (`video` / `music` / `photo`), ID, the copied file's MD5 (recorded only, not used for dedup), duration, dimensions, and timestamps. Missing media aborts staging. On macOS, `--no-bundle-media` requests independent copy-on-write clones with a copy fallback. Other hosts register external paths. Converted MOV overlays and generated masters always stay in the draft. Existing non-empty draft folders are never overwritten (a numbered sibling is created instead), and staging + atomic rename prevents publishing half-written drafts.
+
+The main video ends all tracks, with notes for clipped material. The adapter computes framing from the cropped image centre. Ordinary kinetic titles precede the subtitle. Chapter cards put the chapter number first. Straight-alpha MOV overlays are premultiplied in a separate ProRes 4444 file. Set `alpha_mode: "premultiplied"` on previously converted overlays.
+
+With explicit loudness or true-peak targets, `--audio-mode auto` adds a rendered master and mutes the native audio tracks. Original sound moves to a separate editable track. To remix, mute the master and enable the required tracks, or export with `--audio-mode editable`. Use `--audio-mode master` to force the mix.
+
+Run `export_jianying.py timeline.json --check-export movie.mp4 --master-wav path/to/master.wav` to compare picture length, rate and the opening audio. The optional `--repair-to new.mp4` remuxes a verified 2112-sample AAC delay into a new file and rechecks the result. Full-length review is still required.
 
 ### Duo-video protocol mapping
 
@@ -119,7 +125,7 @@ The adapter deep-copies the pinned MIT templates (`duo-video@ef4eb46`) before po
 ## Isolation and failure behavior
 
 - `export_jianying.py` is a strictly unidirectional leaf CLI: core primitives (`probe.py`, `frames.py`, `transcribe.py`, `tts.py`, `render.py`, `check.py`) never import it.
-- `export_jianying.py` itself uses only Python 3.10+ stdlib + `ffprobe` (optional main dependencies in `pyproject.toml` are only needed by vision/audio tools such as `reframe.py`, `separate.py`, and `beats.py`).
+- `export_jianying.py` itself uses Python 3.10+ stdlib, `ffmpeg` and `ffprobe` (optional main dependencies in `pyproject.toml` are only needed by vision/audio tools such as `reframe.py`, `separate.py`, and `beats.py`).
 - Export failure never invalidates an already-rendered `render.py` MP4.
 - Source clips remain un-burned in the editable draft; `render.py`'s MP4 remains the authoritative final render.
 
