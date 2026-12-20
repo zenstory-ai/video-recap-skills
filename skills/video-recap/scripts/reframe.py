@@ -61,8 +61,10 @@ def _sharpness_bands(frame_bgr: Any, bands: int = 5) -> list[float]:
 
     gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
     h, w = gray.shape[:2]
-    # Focus vertical band on upper 75% (ignore bottom burned-in subtitles).
-    roi = gray[:max(2, int(h * 0.78)), :]
+    # Focus on vertical middle band [14%..78%] to ignore top corner watermarks/logos and bottom burned-in subtitles.
+    y0 = int(h * 0.14)
+    y1 = max(y0 + 2, int(h * 0.78))
+    roi = gray[y0:y1, :]
     bw = max(1, w // bands)
     scores: list[float] = []
     for i in range(bands):
@@ -87,6 +89,8 @@ def detect_frame_subjects(
     sharpness = _sharpness_bands(frame_bgr)
 
     try:
+        if hasattr(cv2, "utils") and hasattr(cv2.utils, "logging"):
+            cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)
         yunet_path = ensure_model("yunet", allow_download=allow_download)
         det = cv2.FaceDetectorYN.create(str(yunet_path), "", (w, h), score_threshold, 0.3, 50)
         _ok, raw = det.detect(frame_bgr)
@@ -260,6 +264,10 @@ def compute_clip_focus(
             cx_samples.append(pcx)
             cy_samples.append(pcy)
             mode = "pose_head_shoulder"
+        elif keep == "center":
+            cx_samples.append(_clamp(0.5, half_w, 1.0 - half_w))
+            cy_samples.append(fallback_focus[1])
+            mode = "explicit_center_fallback"
         elif sharp_bands and max(sharp_bands) > 25.0:
             # Blurry-foreground fallback: pick sharpest interior/dominant band rather than edge blur.
             n_b = len(sharp_bands)

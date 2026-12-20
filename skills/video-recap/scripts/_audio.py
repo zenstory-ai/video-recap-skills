@@ -480,13 +480,13 @@ def auto_balance_voice_gains(
     if not narrs or not spans:
         return {"applied": False, "narration_scale": 1.0, "reason": "single_voice_layer"}
     orig_samples: list[float] = []
-    for sp in spans[:8]:
+    audible_spans = [
+        sp for sp in spans
+        if str(sp["clip"].get("audio", "keep")).lower() != "mute" and float(sp["clip"].get("audio_gain", 1.0)) > 0
+    ]
+    for sp in audible_spans[:8]:
         clip = sp["clip"]
-        if str(clip.get("audio", "keep")).lower() == "mute":
-            continue
         gain = float(clip.get("audio_gain", 1.0))
-        if gain <= 0:
-            continue
         aref = str(clip.get("audio_source") or sp["source"])
         apath = resolve_source(timeline, aref, base_dir)
         ain = float(clip.get("audio_in") if clip.get("audio_in") is not None else sp["in"])

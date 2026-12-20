@@ -204,3 +204,17 @@ def test_jl_cut_and_auto_voice_balance_render_and_jianying(tmp_path: Path) -> No
     draft = json.loads((Path(draft_dir) / "draft_content.json").read_text(encoding="utf-8"))
     track_names = [t["name"] for t in draft["tracks"]]
     assert "video" in track_names and "dialogue" in track_names
+
+    # Leading muted narration B-roll (>8 clips) must not hide later audible dialogue clips from auto_balance_voice_gains.
+    import _audio
+    from _common import timeline_video_spans
+    muted_lead_tl = {
+        **tl,
+        "video": [
+            *[{"id": f"m{i}", "source": "v1", "in": 0.0, "out": 0.4, "audio": "mute"} for i in range(10)],
+            {"id": "orig_late", "source": "v1", "in": 0.0, "out": 1.2, "audio": "keep"},
+        ],
+    }
+    spans, _ = timeline_video_spans(muted_lead_tl)
+    bal = _audio.auto_balance_voice_gains(spans, [{"path": narr, "duration": 1.0, "gain": 1.0}], muted_lead_tl)
+    assert bal["applied"] is True and bal["orig_db"] is not None and bal["narration_scale"] > 1.2

@@ -54,6 +54,10 @@ def test_reframe_pose_head_shoulder_and_no_face_blurry_fallback() -> None:
     r_nf = reframe.compute_clip_focus(det_noface, aspect_ratio=0.75, src_aspect=16 / 9)
     assert r_nf["mode"] == "no_face_sharp_fallback" and abs(r_nf["focus"][0] - 0.7) < 0.05
 
+    # Explicit keep="center" with no face/pose holds centered fallback instead of chasing edge sharpness.
+    r_ctr = reframe.compute_clip_focus(det_noface, aspect_ratio=0.75, src_aspect=16 / 9, semantic_hint={"keep": "center"})
+    assert r_ctr["mode"] == "explicit_center_fallback" and abs(r_ctr["focus"][0] - 0.5) < 0.01
+
 
 def test_reframe_same_camera_alignment_no_zoom_and_frames_preview(tmp_path: Path) -> None:
     vid = tmp_path / "wide.mp4"

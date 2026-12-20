@@ -175,3 +175,25 @@ def test_probe_preflight_tailors_risks_by_edit_format(monkeypatch, tmp_path: Pat
     # Invalid edit_format raises ValueError.
     with pytest.raises(ValueError, match="Unsupported edit_format"):
         probe.preflight_report(src, edit_format="unknown-format")
+
+
+def test_transcribe_mlx_whisper_uses_hyphenated_flags(monkeypatch, tmp_path: Path) -> None:
+    seen: list[list[str]] = []
+
+    def fake_run(cmd, **_kw):
+        seen.append(list(cmd))
+        out_dir = Path(cmd[cmd.index("--output-dir") + 1])
+        (out_dir / "audio.json").write_text(
+            json.dumps({"language": "zh", "segments": [{"start": 0.1, "end": 1.2, "text": "你好"}]}),
+            encoding="utf-8",
+        )
+        return type("R", (), {"returncode": 0, "stderr": "", "stdout": ""})()
+
+    monkeypatch.setattr(transcribe, "_extract_mono_wav", lambda _m, out: (out.write_bytes(b"RIFF" + b"\x00" * 60) or True))
+    monkeypatch.setattr(transcribe, "has_tool", lambda name: "/usr/bin/mlx_whisper" if name == "mlx_whisper" else None)
+    monkeypatch.setattr(transcribe, "run_cmd", fake_run)
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"")
+    res = transcribe._try_local_whisper(clip, "zh")
+    assert res and res[0] == "local:mlx_whisper" and res[1][0]["text"] == "你好"
+    assert "--output-format" in seen[0] and "--output-dir" in seen[0]

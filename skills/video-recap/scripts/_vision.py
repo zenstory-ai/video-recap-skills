@@ -60,6 +60,8 @@ def detect_faces_bgr(
     if h <= 0 or w <= 0:
         return []
     try:
+        if hasattr(cv2, "utils") and hasattr(cv2.utils, "logging"):
+            cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)
         yunet_path = ensure_model("yunet", allow_download=allow_download)
         det = cv2.FaceDetectorYN.create(str(yunet_path), "", (w, h), score_threshold, 0.3, 50)
         _ok, raw = det.detect(frame_bgr)
@@ -188,9 +190,9 @@ def choose_safe_text_rect(
     sub_top = float(safe_y[0]) if (isinstance(safe_y, (list, tuple)) and len(safe_y) == 2) else 0.74
     sub_limit = max(0.32, sub_top - 0.03)
     size_by_kind = {
-        "keyword_pop": (0.44, 0.11),
-        "emphasis": (0.50, 0.12),
-        "chapter_card": (0.56, 0.11),
+        "keyword_pop": (0.48, 0.13),
+        "emphasis": (0.54, 0.14),
+        "chapter_card": (0.58, 0.125),
     }
     rw, rh = size_by_kind.get(kind, (0.48, 0.11))
     above_sub_y = max(0.08, round(sub_limit - rh, 4))

@@ -254,7 +254,10 @@ def _try_local_whisper(media_path: Path, lang: str | None) -> tuple[str, list[di
             exe = has_tool(cli_name)
             if not exe:
                 continue
-            cmd = [exe, str(wav), "--output_format", "json", "--output_dir", str(tmp_dir)]
+            if cli_name == "mlx_whisper":
+                cmd = [exe, str(wav), "--output-format", "json", "--output-dir", str(tmp_dir)]
+            else:
+                cmd = [exe, str(wav), "--output_format", "json", "--output_dir", str(tmp_dir)]
             if lang:
                 cmd.extend(["--language", lang])
             res = run_cmd(cmd, timeout=600)

@@ -11,6 +11,8 @@ dependencies = [
     "opencv-python-headless>=4.9",
     "onnxruntime>=1.17",
     "demucs>=4.0",
+    "torchaudio>=2.1",
+    "soundfile>=0.12",
     "Pillow>=10.0",
 ]
 

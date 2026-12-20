@@ -140,13 +140,17 @@ def _render_with_pillow(out_path: Path, width: int, height: int, lines: list[str
         draw.rounded_rectangle([4, 4, w2 - 5, h2 - 5], radius=min(28, h2 // 5), fill=bg if bg[3] > 0 else None, outline=border if border[3] > 0 else None, width=4 if border[3] > 0 else 0)
     clean = [ln.strip() for ln in lines if ln and ln.strip()]
     if clean:
-        base_sz = max(24, min(int(h2 * 0.44 / max(1, len(clean) * 0.72)), 96))
-        fonts = [ImageFont.truetype(font_path, int(base_sz * (0.72 if (i == 0 and len(clean) > 1) else 1.0)), index=font_idx)
-                 if font_path else ImageFont.load_default() for i in range(len(clean))]
-        boxes = [draw.textbbox((0, 0), t, font=f) for t, f in zip(clean, fonts)]
-        heights, gap = [b[3] - b[1] for b in boxes], max(10, base_sz // 4)
+        base_sz = max(28, min(int(h2 * 0.50 / max(1, len(clean) * 0.72)), 124))
+        while base_sz > 28:
+            fonts = [ImageFont.truetype(font_path, int(base_sz * (0.76 if (i == 0 and len(clean) > 1) else 1.0)), index=font_idx)
+                     if font_path else ImageFont.load_default() for i in range(len(clean))]
+            boxes = [draw.textbbox((0, 0), t, font=f) for t, f in zip(clean, fonts)]
+            if not font_path or max(b[2] - b[0] for b in boxes) <= w2 - 44:
+                break
+            base_sz = max(28, int(base_sz * 0.9))
+        heights, gap = [b[3] - b[1] for b in boxes], max(10, base_sz // 5)
         y = (h2 - (sum(heights) + gap * max(0, len(clean) - 1))) // 2
-        sw = 6 if bg[3] == 0 else 0
+        sw = 9 if bg[3] == 0 else 0
         for i, (text, font, box, lh) in enumerate(zip(clean, fonts, boxes, heights)):
             draw.text((max(24, (w2 - (box[2] - box[0])) // 2), y - box[1]), text, font=font,
                       fill=accent_col if (i == 0 and len(clean) > 1) else title_col, stroke_width=sw, stroke_fill=stroke_col if sw else None)
