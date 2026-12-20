@@ -10,7 +10,7 @@
   - 双人正反打按原片切点拆段各自设 `focus`，双人同框近景注意对称保护，无脸空镜防锁死虚焦前景；
   - **同机位删气口跳接与跨镜重返保持一致的 `crop`/`focus`**，严防人物左右瞬跳；
   - 默认禁止非必要硬推近（仅留去底栏硬字幕或避边缘烧字所需）与镜头内平滑横移，杜绝画面忽大忽小和人物漂移。
-- 可先用 `frames.py --aspect 3:4 --focus cx,cy` 预览裁切构图再进渲染。
+- 用 `reframe.py timeline.json --probe media/probe.json --out timeline.json` 做 YuNet 双眼居中与头肩静态精修（可按需传 `--trim-bottom` 仅去底栏硬字幕），再用 `frames.py --timeline timeline.json --out out/reframe_preview.jpg` 一次预览全片裁切构图。
 
 ## 2. 通用开源花字与文字安全区
 
