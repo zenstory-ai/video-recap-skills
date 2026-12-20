@@ -1,3 +1,25 @@
+[project]
+name = "video-recap-skills"
+version = "0.10.0"
+description = "Four-layer AI video editing and recap skills with atomic CLIs, local vision/audio primitives, and timeline.json v3."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.11",
+    "opencv-python-headless>=4.9",
+    "onnxruntime>=1.17",
+    "demucs>=4.0",
+    "Pillow>=10.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff==0.15.11",
+]
+
 [tool.ruff.lint]
 # State the ruleset explicitly instead of inheriting ruff's default `select`.
 # ruff's defaults widen between releases: as of 0.16 the

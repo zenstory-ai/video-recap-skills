@@ -66,6 +66,25 @@ def test_skill_json_examples_are_parseable_and_timeline_v3_contract_is_documente
     assert {"canvas", "sources", "video", "audio", "overlays", "subtitles", "mix"} <= set(timeline)
 
 
+def test_four_playbooks_and_shared_craft_are_routed_from_video_recap_skill():
+    recap_dir = SKILLS_ROOT / "video-recap"
+    skill_text = (recap_dir / "SKILL.md").read_text(encoding="utf-8")
+    expected_playbooks = (
+        "references/playbooks/montage-short.md",
+        "references/playbooks/dialogue-fastcut.md",
+        "references/playbooks/commentary-short.md",
+        "references/playbooks/long-form-recap.md",
+    )
+    expected_craft = (
+        "references/craft/pacing-and-story.md",
+        "references/craft/framing-and-text.md",
+        "references/craft/sound-and-music.md",
+    )
+    for rel in (*expected_playbooks, *expected_craft):
+        assert (recap_dir / rel).is_file(), f"Missing v1.0 reference: {rel}"
+        assert f"`{rel}`" in skill_text, f"video-recap/SKILL.md must route to `{rel}`"
+
+
 def test_markdown_references_are_local_and_resolve_inside_each_skill():
     for skill_name in SKILL_NAMES:
         skill_dir = ROOT / "skills" / skill_name

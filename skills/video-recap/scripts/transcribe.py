@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host-first speech transcription primitive: SRT -> embedded subtitles -> local Whisper -> optional HTTP ASR."""
+"""Host-first speech transcription primitive with pause-chunked reading blocks & visual-active gap hints."""
 
 from __future__ import annotations
 
@@ -14,10 +14,16 @@ import uuid
 from pathlib import Path
 from typing import Any, Sequence
 
-from _common import has_tool, probe_media, run_cmd, sanitize_api_error, save_json
+from _common import has_tool, load_json, probe_media, run_cmd, sanitize_api_error, save_json
 from _subtitles import parse_srt, write_srt
 
-__all__ = ["main", "transcribe_media"]
+__all__ = [
+    "build_reading_blocks",
+    "find_visual_active_gaps",
+    "format_digest_markdown",
+    "main",
+    "transcribe_media",
+]
 
 
 def _format_segments(raw_cues: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -33,6 +39,162 @@ def _format_segments(raw_cues: Sequence[dict[str, Any]]) -> list[dict[str, Any]]
             seg["words"] = cue["words"]
         segments.append(seg)
     return segments
+
+
+def _fmt_mmss(sec: float) -> str:
+    s = max(0, int(round(float(sec))))
+    h, rem = divmod(s, 3600)
+    m, sec_i = divmod(rem, 60)
+    return f"{h:02d}:{m:02d}:{sec_i:02d}" if h else f"{m:02d}:{sec_i:02d}"
+
+
+def _gap_has_silence(a: float, b: float, silences: Sequence[dict[str, Any]]) -> bool:
+    for item in silences:
+        s0, s1 = float(item.get("start", 0.0)), float(item.get("end", 0.0))
+        if min(b, s1) - max(a, s0) >= 0.3:
+            return True
+    return False
+
+
+def build_reading_blocks(
+    segments: Sequence[dict[str, Any]],
+    *,
+    pause_gap_s: float = 5.0,
+    target_block_s: float = 150.0,
+    max_block_s: float = 210.0,
+    silences: Sequence[dict[str, Any]] = (),
+) -> list[dict[str, Any]]:
+    """Chunk subtitle segments into readable blocks at natural pauses (>= pause_gap_s) or every ~2-3 min."""
+    ordered = sorted(
+        (s for s in segments if str(s.get("text") or "").strip() and float(s["end"]) > float(s["start"])),
+        key=lambda s: float(s["start"]),
+    )
+    if not ordered:
+        return []
+    blocks: list[list[dict[str, Any]]] = [[ordered[0]]]
+    for seg in ordered[1:]:
+        cur = blocks[-1]
+        prev = cur[-1]
+        gap = float(seg["start"]) - float(prev["end"])
+        block_dur = float(prev["end"]) - float(cur[0]["start"])
+        split_for_pause = gap >= pause_gap_s
+        split_for_target = block_dur >= target_block_s and (gap >= 1.0 or _gap_has_silence(float(prev["end"]), float(seg["start"]), silences))
+        split_for_cap = float(seg["end"]) - float(cur[0]["start"]) >= max_block_s
+        if split_for_pause or split_for_target or split_for_cap:
+            blocks.append([seg])
+        else:
+            cur.append(seg)
+
+    out: list[dict[str, Any]] = []
+    for idx, items in enumerate(blocks, start=1):
+        start_s = round(float(items[0]["start"]), 3)
+        end_s = round(float(items[-1]["end"]), 3)
+        lines = [str(x["text"]).strip() for x in items]
+        joined = " / ".join(lines)
+        out.append({
+            "id": f"b{idx:02d}",
+            "start": start_s,
+            "end": end_s,
+            "duration_s": round(end_s - start_s, 3),
+            "line_count": len(items),
+            "char_count": sum(len(t) for t in lines),
+            "text": joined,
+        })
+    return out
+
+
+def find_visual_active_gaps(
+    segments: Sequence[dict[str, Any]],
+    cuts: Sequence[float],
+    duration_s: float,
+    *,
+    min_gap_s: float = 10.0,
+    min_cuts: int = 3,
+    min_cuts_per_10s: float = 1.2,
+) -> list[dict[str, Any]]:
+    """Identify speech-free windows (>= min_gap_s) with dense scene cuts so pure-visual scenes are not missed."""
+    dur = max(0.0, float(duration_s))
+    if dur < min_gap_s or not cuts:
+        return []
+    spans = sorted(
+        ((max(0.0, float(s["start"])), min(dur, float(s["end"]))) for s in segments if float(s["end"]) > float(s["start"])),
+        key=lambda item: item[0],
+    )
+    merged: list[list[float]] = []
+    for a, b in spans:
+        if merged and a <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    gaps: list[tuple[float, float]] = []
+    cur = 0.0
+    for a, b in merged:
+        if a - cur >= min_gap_s:
+            gaps.append((cur, a))
+        cur = max(cur, b)
+    if dur - cur >= min_gap_s:
+        gaps.append((cur, dur))
+
+    hits: list[dict[str, Any]] = []
+    for a, b in gaps:
+        span_s = b - a
+        in_gap = [c for c in cuts if a < float(c) < b]
+        density = len(in_gap) * 10.0 / span_s
+        if len(in_gap) >= min_cuts and density >= min_cuts_per_10s:
+            hits.append({
+                "start": round(a, 3),
+                "end": round(b, 3),
+                "duration_s": round(span_s, 3),
+                "cut_count": len(in_gap),
+                "cuts_per_10s": round(density, 2),
+                "hint": "无台词但切点密集，建议定向抽帧核实是否为纯画面名场面。",
+            })
+    return hits
+
+
+def format_digest_markdown(
+    blocks: Sequence[dict[str, Any]],
+    visual_active_gaps: Sequence[dict[str, Any]] = (),
+    *,
+    media_name: str = "",
+    duration_s: float = 0.0,
+) -> str:
+    """Format reading blocks and dialogue-free visually active spans into a compact Markdown digest."""
+    title = f"# 字幕分块速读：{media_name}" if media_name else "# 字幕分块速读"
+    lines = [title, ""]
+    if duration_s > 0:
+        lines.append(f"- 片长：`{_fmt_mmss(duration_s)}`（{duration_s:.1f}s）｜字幕块：{len(blocks)} 块｜无声视觉活跃段：{len(visual_active_gaps)} 处")
+        lines.append("")
+    if visual_active_gaps:
+        lines.append("## 无声视觉活跃段（建议定向抽帧核实）")
+        lines.append("")
+        for g in visual_active_gaps:
+            lines.append(
+                f"- `{_fmt_mmss(g['start'])}–{_fmt_mmss(g['end'])}`（{g['duration_s']:.1f}s，{g['cut_count']} 切点 / {g['cuts_per_10s']} 次/10s）：{g['hint']}"
+            )
+        lines.append("")
+    lines.append("## 字幕分块")
+    lines.append("")
+    for b in blocks:
+        lines.append(f"### {b['id']} `{_fmt_mmss(b['start'])}–{_fmt_mmss(b['end'])}`（{b['line_count']} 句）")
+        lines.append(str(b["text"]))
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _match_probe_source(probe_data: dict[str, Any], media_path: Path) -> dict[str, Any] | None:
+    rows = probe_data.get("sources") if isinstance(probe_data, dict) else None
+    if not isinstance(rows, list) or not rows:
+        return None
+    target_abs = media_path.resolve()
+    for row in rows:
+        raw = row.get("path")
+        if raw and Path(str(raw)).resolve() == target_abs:
+            return row
+    by_name = [row for row in rows if row.get("path") and Path(str(row["path"])).name == media_path.name]
+    if len(by_name) == 1:
+        return by_name[0]
+    return rows[0] if len(rows) == 1 else None
 
 
 def _try_sidecar_srt(media_path: Path, explicit_srt: str | Path | None) -> tuple[str, list[dict[str, Any]]] | None:
@@ -177,22 +339,37 @@ def transcribe_media(
     srt_path: str | Path | None = None,
     provider: str = "auto",
     lang: str | None = None,
+    probe_path: str | Path | None = None,
+    pause_gap_s: float = 5.0,
+    target_block_s: float = 150.0,
 ) -> dict[str, Any]:
-    """Transcribe speech using host-first order; returns clean `unavailable` if no backend exists."""
+    """Transcribe speech using host-first order; attach pause-chunked reading blocks and visual-active gaps."""
     media = Path(media_path)
     info = probe_media(media)
     if provider not in {"auto", "srt", "embedded", "whisper", "api"}:
         raise ValueError(f"Unsupported provider: {provider}")
 
-    if not info.get("has_audio") and not srt_path and not info.get("subtitle_streams"):
-        return {
-            "status": "unavailable",
-            "provider": "none",
-            "language": lang,
-            "media": str(media),
-            "segments": [],
-            "note": "Media has no audio or subtitle stream.",
+    probe_row = _match_probe_source(load_json(probe_path), media) if probe_path else None
+    cuts = list((probe_row or {}).get("cuts") or ())
+    silences = list((probe_row or {}).get("silences") or ())
+    dur_s = float(info.get("duration_s") or (probe_row or {}).get("duration_s") or 0.0)
+
+    def _finalize(status: str, used: str, segments: list[dict[str, Any]], note: str | None = None) -> dict[str, Any]:
+        blocks = build_reading_blocks(
+            segments, pause_gap_s=pause_gap_s, target_block_s=target_block_s, silences=silences,
+        )
+        payload: dict[str, Any] = {
+            "status": status, "provider": used, "language": lang, "media": str(media),
+            "duration_s": round(dur_s, 4), "segments": segments, "blocks": blocks,
         }
+        if cuts:
+            payload["visual_active_gaps"] = find_visual_active_gaps(segments, cuts, dur_s)
+        if note:
+            payload["note"] = note
+        return payload
+
+    if not info.get("has_audio") and not srt_path and not info.get("subtitle_streams"):
+        return _finalize("unavailable", "none", [], "Media has no audio or subtitle stream.")
 
     order = [provider] if provider != "auto" else ["srt", "embedded", "whisper", "api"]
     for step in order:
@@ -206,38 +383,39 @@ def transcribe_media(
         elif step == "api":
             found = _try_http_asr(media, lang)
         if found is not None:
-            used_provider, segments = found
-            return {
-                "status": "ok",
-                "provider": used_provider,
-                "language": lang,
-                "media": str(media),
-                "segments": segments,
-            }
+            return _finalize("ok", found[0], found[1])
 
-    return {
-        "status": "unavailable",
-        "provider": "none",
-        "language": lang,
-        "media": str(media),
-        "segments": [],
-        "note": "No sidecar SRT, embedded subtitle, local whisper CLI, or ASR_API_URL configured.",
-    }
+    return _finalize("unavailable", "none", [], "No sidecar SRT, embedded subtitle, local whisper CLI, or ASR_API_URL configured.")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Extract speech transcript (SRT -> local Whisper -> optional API).")
+    parser = argparse.ArgumentParser(description="Extract speech transcript with readable pause blocks & visual-active gap hints.")
     parser.add_argument("media", help="Input media path.")
     parser.add_argument("--srt", help="Explicit existing SRT/VTT path.")
     parser.add_argument("--provider", default="auto", choices=("auto", "srt", "embedded", "whisper", "api"))
     parser.add_argument("--lang", help="Optional ISO language code (e.g. zh, en, ja).")
+    parser.add_argument("--probe", help="Optional probe.json path (adds silence-aware splits & dialogue-free visually active gap hints).")
+    parser.add_argument("--pause-gap", type=float, default=5.0, help="Natural dialogue pause threshold (s) to start a new reading block.")
+    parser.add_argument("--block-minutes", type=float, default=2.5, help="Target block duration in minutes (default 2.5).")
+    parser.add_argument("--digest", help="Optional output Markdown path for readable block digest + visual-active gaps.")
     parser.add_argument("--out", help="Output JSON path (stdout if omitted).")
     parser.add_argument("--out-srt", help="Optional output SRT path.")
     args = parser.parse_args(argv)
 
-    result = transcribe_media(args.media, srt_path=args.srt, provider=args.provider, lang=args.lang)
+    result = transcribe_media(
+        args.media, srt_path=args.srt, provider=args.provider, lang=args.lang,
+        probe_path=args.probe, pause_gap_s=args.pause_gap, target_block_s=max(30.0, args.block_minutes * 60.0),
+    )
     if args.out_srt and result["segments"]:
         write_srt(result["segments"], args.out_srt)
+    if args.digest:
+        md = format_digest_markdown(
+            result.get("blocks") or (), result.get("visual_active_gaps") or (),
+            media_name=Path(args.media).name, duration_s=float(result.get("duration_s") or 0.0),
+        )
+        dest = Path(args.digest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(md, encoding="utf-8")
     if args.out:
         save_json(args.out, result)
     else:

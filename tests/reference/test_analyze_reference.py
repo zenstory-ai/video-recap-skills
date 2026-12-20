@@ -102,3 +102,36 @@ def test_analyze_reference_real_video_end_to_end(tmp_path: Path):
     assert metrics["audio"]["active_audio_share"] > 0.5
     assert metrics["contact_sheet"]["grid"] == "2x2"
     assert len(metrics["contact_sheet"]["tile_times_s"]) == 4
+    assert "craft_signals" in metrics
+    assert metrics["craft_signals"]["opening_3s"]["cuts_in_3s"] >= 1
+    assert metrics["craft_signals"]["format_alignment_hints"]
+
+
+def test_craft_signals_compression_speech_density_and_playbook_alignment(tmp_path: Path):
+    srt = tmp_path / "ref.srt"
+    srt.write_text(
+        "1\n00:00:00,200 --> 00:00:02,000\n你以为他真的输了吗\n\n"
+        "2\n00:00:02,250 --> 00:00:04,500\n下一秒直接掀桌反杀\n\n"
+        "3\n00:00:06,000 --> 00:00:08,500\n全场瞬间安静\n",
+        encoding="utf-8",
+    )
+    cues = ar.parse_srt_cues(srt)
+    assert len(cues) == 3
+
+    shots = ar.shot_stats([1.2, 2.8, 5.0, 7.5], duration=60.0)
+    loudness = {"integrated_lufs": -14.0, "lra_lu": 6.2, "true_peak_dbtp": -1.5, "short_term_1s": [-20.0, -15.5, -15.0]}
+    signals = ar.build_craft_signals(
+        duration_s=60.0,
+        shots=shots,
+        loudness=loudness,
+        silences=[[4.5, 6.0]],
+        active_audio_share=0.975,
+        cues=cues,
+        source_duration_s=600.0,
+    )
+    assert signals["opening_3s"]["cuts_in_3s"] == 2
+    assert signals["pacing_profile"]["source_compression_ratio"] == 10.0
+    sd = signals["pacing_profile"]["speech_density"]
+    assert sd["line_count"] == 3 and sd["gaps_over_1s"] == 1 and sd["median_gap_s"] == 0.875
+    assert signals["audio_rhythm"]["energy_rise_points_s"] == [1]
+    assert "dialogue-fastcut" in signals["format_alignment_hints"]

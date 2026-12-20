@@ -86,6 +86,6 @@
 
 - 在线指南原文：https://zenstory.ai/zh/video-recap/stop-ai-video-analysis-from-inventing-the-story
 - 技能主流程、工作区约定与原子工具：[`skills/video-recap/SKILL.md`](../skills/video-recap/SKILL.md)
-- 通用剪辑与声画创作原则：[`skills/video-recap/references/editorial-craft.md`](../skills/video-recap/references/editorial-craft.md)
+- 公共剪辑心法与防幻觉铁律：[`skills/video-recap/references/craft/pacing-and-story.md`](../skills/video-recap/references/craft/pacing-and-story.md)
 - `timeline.json` v3 与 `check.json` v1 契约：[`skills/video-recap/references/timeline-schema.md`](../skills/video-recap/references/timeline-schema.md)
 - 代码仓库：https://github.com/zenstory-ai/video-recap-skills
