@@ -6,19 +6,19 @@
 <h1 align="center">Video Recap Skills</h1>
 
 <p align="center">
-  <b>Video editing and narration skill pack for coding agents: footage review, story cutting, voiceover mixing, subtitle & motion packaging, physical QC, and JianYing/CapCut draft export for Claude Code, Google Antigravity (AGY), Codex CLI, OpenCode, and OpenClaw.</b>
+  <b>A video editing and narration skill pack for coding agents: review footage, structure a story, cut and mix audio, add captions and motion text, inspect a local review report, and export an editable JianYing / CapCut draft. Works with Claude Code, Google Antigravity (AGY), Codex CLI, OpenCode, and OpenClaw.</b>
 </p>
 
 <p align="center">
   <a href="https://zenstory.ai/video-recap"><b>Project page</b></a>
   &nbsp;·&nbsp;
-  <a href="#editorial--post-production-craft"><b>Editorial Craft</b></a>
+  <a href="#what-you-can-edit"><b>Formats</b></a>
+  &nbsp;·&nbsp;
+  <a href="#how-an-edit-runs"><b>Workflow</b></a>
   &nbsp;·&nbsp;
   <a href="#install"><b>Install</b></a>
   &nbsp;·&nbsp;
   <a href="#quick-start"><b>Quick start</b></a>
-  &nbsp;·&nbsp;
-  <a href="#how-it-works"><b>Architecture</b></a>
   &nbsp;·&nbsp;
   <a href="README.md"><b>中文</b></a>
 </p>
@@ -34,69 +34,62 @@
 
 https://github.com/user-attachments/assets/f3c2df0c-6869-4f5b-8f4c-cce70b58b667
 
-> The 59-second showcase above (*Guohuo*) was made with v0.7; see the archive note in [examples/guohuo-60s/](examples/guohuo-60s/).
+> The 59-second showcase above (*Guohuo*) was produced with v0.7; see the archive note in [examples/guohuo-60s/](examples/guohuo-60s/).
 
-## Editorial & Post-Production Craft
+Hand your local footage and editing brief to a coding agent, and it takes the edit from raw video to final delivery. It reads transcripts and targeted frames to understand what happens, checks the hook and script with you before generating voiceovers, then handles cutting, vocal separation, vertical reframing, mixing, and captions—outputting a finished MP4, a local review page, and an editable JianYing / CapCut draft. Editorial decisions stay with the multimodal agent, deterministic media work lives in local CLI scripts, and every step shares one `timeline.json` so small fixes only re-run the step you changed.
 
-Most automated editing failures come from tangling format rules, editorial judgment, A/V primitives, and QA together. `video-recap-skills` keeps one top-level orchestrator (`skills/video-recap/SKILL.md`) and one `timeline.json` v3 bus, cleanly decoupled into four layers: **Minimal Digest → Four Format Playbooks & Shared Craft → Atomic A/V CLIs + Local ONNX Models → Dual-Layer QC & Single-File Review Report**:
+## What you can edit
 
-### 1. Four Independent Format Playbooks (`references/playbooks/`)
-- **Montage (`montage-short`, 30–60s)**: Muted/music-driven edits; `beats.py` uses `numpy`/`scipy` low-band drum + spectral-flux analysis to skip flat intros, snap cuts to downbeats without crossing native cuts, and optionally cut into chorus lifts; hook-first opening, avoiding silent talking close-ups (with crying/screaming/shock exemption).
-- **Dialogue Fast-Cut (`dialogue-fastcut`, 30–90s)**: Original dialogue with `separate.py` (Demucs + dialogue energy guard) replacing source music; `tighten.py` trims dead gaps per source with acoustic-valley snapping and triggers 0–3 J/L-cut reaction inserts only on long (>5s) single shots.
-- **Short Commentary (`commentary-short`, 1–2m)**: High-conflict hook + vivid colloquial narration + 1–3 intact original punchline scenes; supports `tts.py --speed` (≤1.15x), automatic voice loudness balancing, and face/subtitle-safe kinetic callouts.
-- **Long-Form Multi-Episode Recap (`long-form-recap`, 15–40m)**: Unified 10–20 line per-episode `MEDIA_NOTES.md` → `plan.py` clause-to-shot build, read-through script & QA sampling → chunked rendering with voice balance & chapter cards.
+Four dedicated format playbooks guide pacing, audio balance, and acceptance criteria; the agent picks the matching workflow up front:
 
-### 2. Layer 1 Minimal Digest & Upfront Guardrails
-- **Pause-chunked transcripts + silent visual-active gaps**: `transcribe.py` chunks subtitles at natural pauses and pairs with `probe.py --scenes` to flag dialogue-free high-cut action windows; `frames.py` pulls targeted contact sheets only for candidate segments.
-- **Subtitle-duration mismatch preflight**: `probe.py --preflight` and `transcribe.py` compare sidecar `.srt`/`.vtt` end timestamps against video duration to catch cut/version mismatches before downstream alignment.
-- **Cheap checkpoint & anti-hallucination rule**: Align hook, story spine, and plain-text narration script before running TTS/separation/render; web search is for character/plot orientation only — every delivered event and quote must come from actual transcripts and inspected frames.
+- **Beat-synced montage (30–60s)**: Music-driven edits with original audio muted. Front-loads the strongest payoff in the first 3 seconds, uses spectral analysis to skip flat intros, snaps cuts to downbeats, lifts into the chorus at the climax, and avoids silent talking close-ups.
+- **Dialogue fast-cut (30–90s)**: Keeps original actor dialogue while separating out source music with Demucs so new background music never clashes. Trims dead air at acoustic valleys, cuts filler lines, and inserts brief listener reaction shots only when a single shot runs long.
+- **Short narrated commentary (1–2 min)**: Pairs a high-conflict hook and brisk storytelling narration with 1–3 intact original punchline moments. Automatically separates narration and dialogue captions by color, supports subtle voiceover speedup up to 1.15x, balances voice loudness, and places kinetic callouts away from faces and subtitles.
+- **Long-form multi-episode recap (15–40 min)**: Built for 10–40 episode drama recaps. Summarizes each episode into 10–20 lines of Markdown notes to trace the main plot and character arcs, drafts a read-through script, matches each narration clause to real shots by measured voiceover length, and renders in chunks with chapter cards.
 
-### 3. Atomic A/V Capabilities, Portrait Reframing & Generic Kinetic Text
-- **VLM semantics + local ONNX reframing**: `reframe.py` combines YuNet (5-point face landmarks) and `onnxruntime` YOLOX-s (person/head-shoulder boxes) for static portrait centering, top-watermark immunity, crop-local coordinate alignment, `--split-on-cuts`, and `locked: true` protection; `export_jianying.py` exports exact `cover`/`focus`/`crop` framing to JianYing/CapCut.
-- **Audio balance, dual-color captions & luma-only dehaze**: `mix.auto_balance_voices` (including >48-clip chunked long-form renders) aligns narration & original dialogue loudness and reports `voice_bgm_snr_db`; mixed narration/dialogue cues auto-render in distinct colors; optional `color.dehaze_luma` adjusts luma contrast only without touching hue or skin tones.
-- **Generic open-source kinetic text + Remotion bridge**: `packaging.py kinetic` offers `keyword_pop`, `emphasis`, and `chapter_card` primitives that automatically dodge faces, bottom subtitles, and corner/logo `avoid_rects`, syncing natively to both JianYing text tracks and Remotion `PackagingOverlay.tsx`.
+## How an edit runs
 
-### 4. Dual-Layer Non-Blocking QC & Local Review Page
-- **Hard physical fail vs. contextual hints**: `check.py` fails only deterministic breakage; flash frames, ±3f residual native cuts, outro speech cutoffs, multi-source subtitle offsets, dual-frame talking mouths, source-vs-output cropped-out faces, 5-point 4D cover scoring, whip-pan/luma jumps, and >2-line captions surface in `review_hints` (with transparent `limitations` if vision models degrade).
-- **Zero-dependency single-file `out/qa/report.html`**: `--inspect-dir` emits a local review page with embedded video player, one-click `review_hints` seeking, and all QA sheets; pass `--compare prev.mp4` for synced A/B blind review.
+1. **Digest footage and check the script first**: Before editing, the tools verify local dependencies and flag subtitle-duration mismatches against the video. Transcripts are chunked at natural pauses alongside dialogue-free high-cut action windows, and frames are extracted only for candidate moments. If web search is enabled, the agent may look up character relations and episode arcs, while every event and quote in the final cut must come from the actual transcripts and frames. You review the hook, spine, and plain-text script before running TTS, vocal separation, or rendering.
+2. **Cut, mix, and reframe for vertical screens**: Format-specific tools trim dialogue gaps, insert J/L-cut reactions, separate vocals with local dropout patching, and snap cuts to music beats. For horizontal-to-vertical framing, the agent decides which subject each clip keeps, then local open-source ONNX models—YuNet for facial landmarks and YOLOX-s for head-and-shoulder bounds—refine static centering and optionally split clips across interior native cuts so shot/reverse-shot scenes stay centered on the active speaker. Mixing automatically aligns narration and original dialogue loudness over a steady music bed, with optional luma-only contrast cleanup that leaves skin tones untouched.
+3. **Kinetic text and Remotion overlays**: Three generic open-source text primitives—keyword pops, short emphasis titles, and chapter cards—automatically dodge faces, bottom subtitles, and corner logos. When Node is available, the same entries feed directly into the Remotion template for smooth animation; otherwise they render cleanly as static RGBA plates.
+4. **Local review report and JianYing / CapCut export**: `check.py` fails only on real file breakage while collecting contextual items—flash frames, stray boundary frames, clipped speech, talking mouths under narration, cropped-out faces, cover candidates, motion/exposure jumps, and long subtitle lines—into a self-contained `out/qa/report.html` page with an embedded player, one-click timestamp seeking, contact sheets, and synced A/B blind comparison against an earlier cut. When you want to polish by hand, `export_jianying.py` generates a multi-track JianYing / CapCut draft preserving vertical crop framing, editable kinetic text, an optional loudness-matched master track with muted editable stems, premultiplied alpha MOV copies, macOS local file clones, and a post-export frame/AAC alignment check.
 
-## How it works
+## Architecture and the two skills
 
-The pack ships two self-contained skills: **`video-recap`** (four-layer editing & recap orchestrator) and **`video-reference`** (local breakdown of reference videos into `craft_signals`, pacing/energy structure, and playbook-aligned `REFERENCE_NOTES.md`).
+The repository ships two self-contained skills: **`video-recap`** runs the full editing and narration pipeline, while **`video-reference`** analyzes a finished reference video locally to extract its opening hook, story compression density, pause trimming, and music rhythm into a spoiler-free `REFERENCE_NOTES.md`.
 
-- **Out-of-the-box main deps + cached open-source weights**: `pyproject.toml` declares `[project]` dependencies (`numpy`, `scipy`, `opencv-python-headless`, `onnxruntime`, `demucs`, `torchaudio`, `soundfile`, `Pillow`); lightweight Apache-2.0/MIT ONNX models (`yunet`, `yolox_s`) are downloaded on first demand and SHA-256 verified by `_models.py` into `~/.cache/video-recap/models` (never committed to git). Core cutting, rendering, and physical checks also degrade cleanly to Python stdlib + `ffmpeg`; remote requests happen only when cloud ASR/TTS is explicitly configured (see [Remote Services](skills/video-recap/references/remote-services.md)).
-- **Markdown for planning, `timeline.json` for execution**: `BRIEF.md`, `MEDIA_NOTES.md`, `EDIT_PLAN.md`, and `PROMO.md` stay human-readable Markdown while all 13 CLIs coordinate through canonical `timeline.json` v3.
+Human plans live in readable Markdown (`BRIEF.md`, `MEDIA_NOTES.md`, `EDIT_PLAN.md`, `PROMO.md`), and every CLI coordinates through canonical `timeline.json` v3.
 
 ```mermaid
 flowchart LR
-    src(["Source Media / Subs / BGM"]) --> l1["Layer 1 · Minimal Digest<br/>probe · transcribe · frames"]
-    l1 --> l2["Layer 2 · Format Playbooks<br/>MEDIA_NOTES · EDIT_PLAN"]
+    src(["Source Media / Subs / Music"]) --> l1["1. Digest Footage<br/>probe · transcribe · frames"]
+    l1 --> l2["2. Format & Script<br/>MEDIA_NOTES · EDIT_PLAN"]
     l2 --> tl["timeline.json v3"]
-    l3a["Layer 3 · Cut & Audio<br/>tighten · separate · beats · tts"] -.-> tl
-    l3b["Layer 3 · Frame & Text<br/>reframe · packaging · plan"] -.-> tl
+    l3a["Cut & Audio<br/>tighten · separate · beats · tts"] -.-> tl
+    l3b["Frame & Packaging<br/>reframe · packaging · plan"] -.-> tl
     tl --> render["Final Render (-14 LUFS)<br/>render.py → final.mp4"]
-    tl --> check["Layer 4 · Dual-Layer QC<br/>check.py → check.json + report.html"]
+    tl --> check["QC & Review Page<br/>check.py → check.json + report.html"]
     tl --> jy["JianYing Multi-Track Draft<br/>export_jianying.py"]
 ```
 
-| Skill | Components | Core Deliverables |
+| Skill | What is inside | Main outputs |
 |---|---|---|
-| [`video-recap`](skills/video-recap/) | 6 core CLIs (`probe.py`, `frames.py`, `transcribe.py`, `tts.py`, `render.py`, `check.py`) + 7 companion tools (`plan.py`, `tighten.py`, `separate.py`, `beats.py`, `reframe.py`, `packaging.py`, `export_jianying.py`) + 4 Playbooks & 3 Craft guides | `out/final.mp4`, `timeline.json`, `check.json`, `out/qa/report.html`, `out/jianying/` |
-| [`video-reference`](skills/video-reference/) | 1 local-only analyzer CLI (`analyze_reference.py`): outputs `craft_signals` (first-3s hook, compression ratio, gap/energy profile & playbook hints) and contact sheet | `reference_metrics.json`, `contact_sheet.jpg`, `REFERENCE_NOTES.md` |
+| [`video-recap`](skills/video-recap/) | 6 core CLIs (probe, frames, transcribe, tts, render, check), 7 companion tools (long-form planner, vocal separation, beat snapping, dialogue tightening, vertical reframing, packaging, JianYing export), 4 format playbooks, and 3 craft guides | `out/final.mp4`, `timeline.json`, `check.json`, `out/qa/report.html`, `out/jianying/` |
+| [`video-reference`](skills/video-reference/) | 1 local-only analyzer `analyze_reference.py` producing pacing/audio metrics and a contact sheet | `reference_metrics.json`, `contact_sheet.jpg`, `REFERENCE_NOTES.md` |
 
 ## Install
 
-### 1. Prerequisites & main dependencies
+### 1. Prerequisites
 
-Requires **Python 3.10+** and **`ffmpeg` / `ffprobe`** on `PATH`. Install the project dependencies to unlock local vocal separation, spectral beat snapping, and ONNX face/person reframing out of the box:
+Requires **Python 3.10+** and **`ffmpeg` / `ffprobe`** on `PATH`. Installing the project dependencies unlocks Demucs vocal separation, spectral beat analysis, and local ONNX face/person reframing; core cutting, rendering, and physical checks also work with Python stdlib and `ffmpeg` alone. Open-source ONNX weights (YuNet and YOLOX-s) are downloaded on first demand, verified by SHA-256, and cached in `~/.cache/video-recap/models`.
 
 ```bash
-brew install ffmpeg          # macOS (for burned-in libass subtitles, install ffmpeg-full)
+brew install ffmpeg          # macOS (install ffmpeg-full if you need burned-in libass subtitles)
 pip install -e .             # installs numpy, scipy, opencv-python-headless, onnxruntime, demucs, Pillow, etc.
-python3 scripts/smoke_models.py --download yunet yolox_s   # optional: pre-cache & SHA-256 verify ONNX weights
+python3 scripts/smoke_models.py --download yunet yolox_s   # optional: pre-cache and verify ONNX weights
 ```
 
-For optional remote ASR or TTS backends, set the corresponding environment variables (`ASR_API_URL` + `ASR_API_KEY`, or `FISH_API_KEY` / `OPENAI_API_KEY` / `INDEX_TTS_ENDPOINT`); see [Remote Services](skills/video-recap/references/remote-services.md).
+The core pipeline runs locally by default; outbound network calls happen only when you explicitly configure cloud ASR or TTS environment variables (`ASR_API_URL` / `ASR_API_KEY`, `FISH_API_KEY`, `OPENAI_API_KEY`, `INDEX_TTS_ENDPOINT`). See [Remote Services](skills/video-recap/references/remote-services.md) for the full disclosure.
 
 ### 2. Add to your coding agent
 
@@ -110,14 +103,14 @@ In **Claude Code**:
 <details>
 <summary><strong>Google Antigravity (AGY) · Codex CLI · OpenCode · OpenClaw installation</strong></summary>
 
-**Google Antigravity (AGY)**: install via the `agy` CLI (imports `.claude-plugin/plugin.json` into `~/.gemini/config/plugins/`, syncs across Antigravity CLI and Antigravity App, and exposes `/video-recap` and `/video-reference`; see the [official Agent Skills docs](https://antigravity.google/docs/skills)):
+**Google Antigravity (AGY)**: install with the `agy` CLI to import `.claude-plugin/plugin.json` across both Antigravity CLI and Antigravity App, exposing `/video-recap` and `/video-reference` (see the [official Agent Skills docs](https://antigravity.google/docs/skills)):
 
 ```bash
 agy plugin install https://github.com/zenstory-ai/video-recap-skills
 agy plugin list
 ```
 
-Alternatively, place `skills/video-recap` and `skills/video-reference` in `<workspace>/.agents/skills/` (workspace-scoped) or `~/.gemini/config/skills/` (global across Antigravity App, CLI, and IDE).
+You can also place `skills/video-recap` and `skills/video-reference` directly under `<workspace>/.agents/skills/` or globally in `~/.gemini/config/skills/`.
 
 **Codex CLI**
 
@@ -126,7 +119,7 @@ codex plugin marketplace add zenstory-ai/video-recap-skills
 codex plugin add video-recap-skills@video-recap
 ```
 
-**OpenCode**: per the [official Agent Skills documentation](https://opencode.ai/docs/skills/), project skills live under `.opencode/skills/<name>/SKILL.md`:
+**OpenCode**: per the [official Agent Skills docs](https://opencode.ai/docs/skills/), link the skills into `.opencode/skills/`:
 
 ```bash
 git clone https://github.com/zenstory-ai/video-recap-skills.git
@@ -145,29 +138,33 @@ openclaw skills list
 
 </details>
 
-ClawHub packages are tracked in [.clawhub/publish.json](.clawhub/publish.json); release history lives in [CHANGELOG.md](CHANGELOG.md).
+ClawHub packages are tracked in [.clawhub/publish.json](.clawhub/publish.json); full release history lives in [CHANGELOG.md](CHANGELOG.md).
 
 ## Quick start
 
-Describe your footage paths and editing goals in plain language:
+Describe your footage paths and what you want to cut in plain language:
 
 ```text
-# 1. High-energy beat-synced montage (montage-short, 30–60s, hook-first + chorus lift)
-Cut /path/to/ep1..ep4.mp4 with /path/to/bgm.flac into a 45s 3:4 vertical montage, front-load the climax in the first 3s, snap cuts to downbeats without crossing native cuts, and generate report.html.
+# 1. Beat-synced montage (30–60s)
+Cut /path/to/ep1..ep4.mp4 with /path/to/bgm.flac into a 45s 3:4 vertical montage.
+Put the biggest punch in the first 3 seconds, snap cuts to the beat with a chorus lift, and give me the review report.
 
-# 2. Dialogue fast-cut (dialogue-fastcut, 30–90s, Demucs music swap + gap tighten + J/L-cut)
-Edit /path/to/ep2.mp4 into a 60s original-dialogue fast-cut: separate source BGM via Demucs, trim dead gaps at acoustic valleys, add reaction inserts only on >5s shots, and export a JianYing draft.
+# 2. Dialogue fast-cut (30–90s)
+Turn the confrontation scene in /path/to/ep2.mp4 into a 60s vertical fast-cut.
+Strip out the original background music and replace it with a new track, cut dead air without clipping words, and export a JianYing draft.
 
-# 3. Short narrated commentary (commentary-short, 1–2m, dual-color captions + kinetic text)
-Make an 80s 3:4 punchy commentary from ep1.mp4 and ep2.mp4 with 2 intact original punchlines, dual-color narration/dialogue captions, face/logo-safe kinetic callouts, and JianYing export.
+# 3. Short narrated commentary (1–2 min)
+Make an 80s 3:4 commentary from /path/to/ep1.mp4 and ep2.mp4.
+Show me the hook and narration script before generating voiceover, keep 2 intact original punchlines, color-code narration vs. dialogue captions, and add subtle kinetic callouts.
 
-# 4. Multi-episode long-form recap or reference breakdown (long-form-recap / video-reference)
-Turn ep1..ep10.mp4 into a 20-minute continuous recap; or analyze /path/to/reference.mp4 first to distill hook pacing and format signals into REFERENCE_NOTES.md.
+# 4. Long-form multi-episode recap or reference breakdown
+Turn /path/to/ep1..ep10.mp4 into a 20-minute continuous recap;
+or analyze /path/to/reference.mp4 first to write reusable pacing notes before editing in that style.
 ```
 
 ## JianYing export preview
 
-Beyond rendering the final MP4, export a multi-track JianYing/CapCut draft for fine-tuning:
+Beyond rendering the final MP4, export a multi-track JianYing / CapCut draft with vertical framing, editable kinetic text, and loudness-matched master + muted editable stems:
 
 <img alt="Exported JianYing multi-track draft: source clips, narration, BGM, SFX, and captions on separate tracks" src="docs/jianying-export.jpg" width="100%">
 
@@ -175,9 +172,9 @@ Beyond rendering the final MP4, export a multi-track JianYing/CapCut draft for f
 
 | Category | Links |
 |---|---|
-| **Format Playbooks & Craft** | [Montage 30-60s](skills/video-recap/references/playbooks/montage-short.md) · [Dialogue Fast-Cut 30-90s](skills/video-recap/references/playbooks/dialogue-fastcut.md) · [Commentary Short 1-2m](skills/video-recap/references/playbooks/commentary-short.md) · [Long-Form Recap 15-40m](skills/video-recap/references/playbooks/long-form-recap.md) · [Pacing & Story](skills/video-recap/references/craft/pacing-and-story.md) · [Framing & Text](skills/video-recap/references/craft/framing-and-text.md) · [Sound & Music](skills/video-recap/references/craft/sound-and-music.md) |
-| **Contracts & Boundaries** | [timeline.json v3 Contract](skills/video-recap/references/timeline-schema.md) · [Packaging & SFX](skills/video-recap/references/packaging-and-sfx.md) · [JianYing Export](skills/video-recap/references/jianying-export.md) · [Remote Services](skills/video-recap/references/remote-services.md) |
-| **Architecture & Boundaries** | [Architecture Overview (ZH)](docs/architecture.md) · [Production Boundaries (ZH)](docs/production-boundaries.md) · [Multi-track Timeline & JianYing Protocol](docs/timeline-and-jianying.md) · [Test Suite (ZH)](tests/README.md) |
+| **Format Playbooks & Craft** | [Montage 30-60s](skills/video-recap/references/playbooks/montage-short.md) · [Dialogue Fast-Cut 30-90s](skills/video-recap/references/playbooks/dialogue-fastcut.md) · [Short Commentary 1-2m](skills/video-recap/references/playbooks/commentary-short.md) · [Long-Form Recap 15-40m](skills/video-recap/references/playbooks/long-form-recap.md) · [Pacing & Story](skills/video-recap/references/craft/pacing-and-story.md) · [Framing & Text](skills/video-recap/references/craft/framing-and-text.md) · [Sound & Music](skills/video-recap/references/craft/sound-and-music.md) |
+| **Contracts & Boundaries** | [timeline.json v3 Contract](skills/video-recap/references/timeline-schema.md) · [Kinetic Text & SFX](skills/video-recap/references/packaging-and-sfx.md) · [JianYing Export](skills/video-recap/references/jianying-export.md) · [Remote Services](skills/video-recap/references/remote-services.md) |
+| **Architecture & Specs** | [Architecture Overview (ZH)](docs/architecture.md) · [Production Boundaries (ZH)](docs/production-boundaries.md) · [Multi-track Timeline & JianYing Protocol](docs/timeline-and-jianying.md) · [Test Suite (ZH)](tests/README.md) |
 | **Case Study & Guides** | [*Guohuo* Archived Showcase](examples/guohuo-60s/) · [Recap Script Writing (ZH)](docs/video-recap-script-writing.md) · [Grounding Analysis Without Invented Plot (ZH)](docs/ai-video-analysis-without-invented-plot.md) |
 
 ## Acknowledgements & License

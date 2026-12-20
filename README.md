@@ -5,19 +5,19 @@
 <h1 align="center">Video Recap Skills</h1>
 
 <p align="center">
-  <b>面向编程 Agent 的视频剪辑与解说技能包：覆盖拉片看图、叙事剪辑、配音混音、字幕包装、成片质检与剪映草稿导出，支持 Claude Code、Google Antigravity (AGY)、Codex CLI、OpenCode 与 OpenClaw。</b>
+  <b>面向编程 Agent 的视频剪辑与解说技能包：让 Agent 替你拉片看图、梳理剧情、剪辑混音、配音加字幕、生成本地看片报告，并导出可继续精修的剪映 / CapCut 多轨草稿。支持 Claude Code、Google Antigravity (AGY)、Codex CLI、OpenCode 与 OpenClaw。</b>
 </p>
 
 <p align="center">
   <a href="https://zenstory.ai/zh/video-recap"><b>项目主页</b></a>
   &nbsp;·&nbsp;
-  <a href="#核心剪辑与解说工艺"><b>剪辑工艺</b></a>
+  <a href="#能剪什么片子"><b>能剪什么片子</b></a>
+  &nbsp;·&nbsp;
+  <a href="#一套片子怎么跑下来"><b>工作流程</b></a>
   &nbsp;·&nbsp;
   <a href="#安装"><b>安装</b></a>
   &nbsp;·&nbsp;
   <a href="#快速开始"><b>快速开始</b></a>
-  &nbsp;·&nbsp;
-  <a href="#工作原理与配套工具"><b>架构</b></a>
   &nbsp;·&nbsp;
   <a href="README_EN.md"><b>English</b></a>
 </p>
@@ -33,69 +33,62 @@
 
 https://github.com/user-attachments/assets/f3c2df0c-6869-4f5b-8f4c-cce70b58b667
 
-> 上方 59 秒横屏解说示例《这一秒过火》是 v0.7 时期的展示成片，归档说明见 [examples/guohuo-60s/](examples/guohuo-60s/)。
+> 上方 59 秒横屏解说示例《这一秒过火》由早期 v0.7 版本制作，归档说明见 [examples/guohuo-60s/](examples/guohuo-60s/)。
 
-## 核心剪辑与解说工艺
+把本地视频和剪辑要求直接发给编程 Agent，它就能完成从拉片看图到成片渲染的全过程：先读字幕与定向抽帧摸清剧情，和你核对开场钩子和文字稿，再执行精剪、人声分离、横转竖构图、配音混音与字幕包装，最后输出成片、本地看片对比页以及剪映多轨草稿。整个仓库把编导判断留给多模态 Agent，把确定性的音视频处理收口到一组本地命令行工具里，所有环节围绕同一份 `timeline.json` 协作，改一处镜头或一句台词只需局部重跑。
 
-大多数自动化剪辑的问题不在模型，而在把片型、编导思路、视听工具与质检混成一团。`video-recap-skills` 围绕单一入口（`skills/video-recap/SKILL.md`）与 `timeline.json` v3 契约，解耦为**极简拉片摸底 → 四大片型独立 Playbook 与公共心法 → 视听原子 CLI 与开源小模型 → 全维度双层质检与单文件看片页**四层体系：
+## 能剪什么片子
 
-### 1. 四大片型独立工作流（`references/playbooks/`）
-- **混剪（`montage-short`，30–60s）**：去原声、纯强节奏 BGM 卡点；`beats.py` 频谱分析自动跳过平淡前奏并吸附重拍/切副歌；前 3 秒爆点前置，避无声张嘴特写（哭喊/痛呼豁免）。
-- **原声对白快剪（`dialogue-fastcut`，30–90s）**：留对白、`separate.py`（Demucs + 对白能量守卫）分离原乐换新曲；`tighten.py` 多源去死空隙并按声学低谷落刀，仅长单镜（>5s）按需插 0–3 个 J/L-Cut 反应镜。
-- **营销号快节奏解说（`commentary-short`，1–2 分钟）**：强冲突钩子 + 高密说书旁白 + 1–3 段完整爆点原声；支持 `tts.py --speed`（≤1.15x）、自动声量拉齐与避脸避标动态花字。
-- **长篇跨集连续解说（`long-form-recap`，15–40 分钟）**：跨 10–40 集极简 `MEDIA_NOTES.md` 拉主线与关系线 → `plan.py` 逐句配镜/通读稿/分抽 QA → 分块长片渲染与章节卡。
+项目内置四套独立片型方案，Agent 开工前会先确认你的目标片型，只加载对应流程与验收标准：
 
-### 2. 第 1 层极简拉片与源头防坑
-- **字幕停顿分块 + 无声视觉活跃段**：`transcribe.py` 按自然停顿切易读文本块，配合 `probe.py --scenes` 自动标出 ≥10 秒无台词但切点密集的纯画面高光；仅对候选段用 `frames.py` 定向抽图核实。
-- **双版本字幕时长错配前置校验**：`probe.py --preflight` 与 `transcribe.py` 自动比对外挂字幕末句与视频总长，第一时间拦住片源/字幕版本错配。
-- **便宜确认点与防幻觉铁律**：先对齐钩子、主线与纯文字旁白稿再跑配音/分离/渲染；联网查人物关系仅作摸底，进片事件与台词必须 100% 以本片字幕和抽帧事实为准。
+- **高燃卡点混剪（30–60 秒）**：去掉原声，靠强节奏音乐与情绪曲线推进。开场前 3 秒先把最抓人的动作或结果前置，再靠频谱分析跳过平淡前奏，把切点对齐重拍并在高潮自然切入副歌，同时避开无声张嘴说话特写。
+- **原声对白快剪（30–90 秒）**：保留演员原声对白，用 Demucs 先把原片背景音乐和人声分离，只留干净对白再铺新配乐，避免两首音乐打架。工具会自动压掉句间死空隙并在声音低谷落刀，删掉寒暄与过场，仅在单镜头偏长时按需插入两三秒听者反应镜。
+- **快节奏剧情解说（1–2 分钟）**：用强冲突钩子和高密度说书旁白带节奏，同时留出 1–3 段完整不截字的爆点原声。旁白与原声混排时自动用双色字幕区分，支持不超过 1.15 倍的适度提速配音、自动拉齐响度，以及自动避开人脸和底栏字幕的重点词弹出花字。
+- **长篇跨集连续解说（15–40 分钟）**：适合 10–40 集电视剧或短剧的“一口气看完”。每集先压缩成 10–20 行的精简拉片笔记，通读串起主线与人物关系后再写分段大纲和通读稿，按实测配音时长逐句配镜、自动分块渲染并加上章节卡。
 
-### 3. 视听原子能力、横转竖与通用动态花字
-- **VLM 定语义 + 本地 ONNX 小模型精修横转竖**：`reframe.py` 结合 YuNet（人脸 5 点关键点）与 `onnxruntime` YOLOX-s（人物/头肩框）做静态居中精修、抗顶部水印、带 `crop` 局部坐标对齐与 `--split-on-cuts` 跨原生切点拆段；人工精修镜头标 `locked: true` 防覆盖；`export_jianying.py` 完整导出 `cover`/`focus`/`crop` 竖屏构图。
-- **声音闭环与双色字幕**：`mix.auto_balance_voices`（含 >48 段长片分块渲染）自动拉齐旁白与原声响度并输出 `voice_bgm_snr_db`；旁白与原声混排自动双色区分；可选 `color.dehaze_luma` 仅校亮度黑电平、不动色相保肤色。
-- **通用开源动态花字与 Remotion 打通**：`packaging.py kinetic` 提供 `keyword_pop`/`emphasis`/`chapter_card` 三类通用开源原语，自动避人脸、底栏字幕与原片台标热区（`avoid_rects`），同步映射至剪映文字轨与 Remotion `PackagingOverlay.tsx`。
+## 一套片子怎么跑下来
 
-### 4. 双层非阻塞质检与单文件看片页
-- **物理硬伤 vs. 语境提示**：`check.py` 仅对流损坏、缺音画、几何/CFR 异常判 `fail`；闪帧、`±3` 帧残镜、片尾截断、多源字幕偏移、双帧张嘴、源-成片裁丢脸、五点四维封面打分、镜头抖动/曝光跳变与超 2 行字幕汇总至 `review_hints`（模型降级透明写入 `limitations`）。
-- **零依赖单文件 `out/qa/report.html`**：`--inspect-dir` 自动生成带本地播放器、`review_hints` 一键跳转与全部抽帧拼图的看片页；传 `--compare prev.mp4` 开启新旧版本同步 A/B 盲评。
+1. **拉片摸底与先核稿再渲染**：开工前先检查素材、字幕时长是否与视频错配以及本机工具环境。接着按自然停顿把字幕切成易读文本块，并结合场景切点标出“十秒以上没台词但镜头切换密集”的动作高光段，只对选中的候选段抽帧核实。如果授权联网，Agent 可以先查角色关系和剧集脉络，但真正剪进成片的事件和台词一律以本片字幕和抽帧事实为准。开剪前会先和你对齐开场钩子、主线和纯文字旁白稿，确认后再跑配音、人声分离与渲染，减少返工。
+2. **精剪、声音与横转竖构图**：剪辑阶段按片型调用对应工具完成去空隙、声画错开反应镜、Demucs 分离与对白补声、音乐重拍对齐等处理。横屏转竖屏时，由 Agent 看图决定每段保留哪位角色，再由本地开源小模型 YuNet 和 YOLOX-s 分别识别人脸关键点与人物头肩框来精修静态居中位置，并支持按原生切点自动拆段，避免正反打镜头切丢说话人；人工调好的镜头可锁定防覆盖。混音阶段自动拉齐旁白与原声响度、保持配乐平稳垫底，需要提亮灰蒙画面时也只微调亮度对比度而不偏肤色。
+3. **动态花字与 Remotion 叠加**：需要画面文字强调时，内置重点词弹出、情绪短标题与章节卡三类通用开源样式，自动避开人脸、底栏字幕和画面四角台标。装有 Node 环境时，这些文字数据会直接同步给 Remotion 模板渲染流畅动效，否则优雅退回静态透明图层。
+4. **本地看片质检与剪映草稿导出**：渲染完成后，`check.py` 会把真正的文件损坏判为失败，而把闪帧、切点漏出的残镜头、话没说完、张嘴配旁白、竖屏裁丢人脸、封面清晰度亮度、镜头抖动和字幕超行等需要人工拿主意的问题按秒数汇总，并生成单文件本地看片页 `out/qa/report.html`——内置播放器、问题时间点一键跳转、全部抽帧拼图，还能把新旧两版视频并排做同步盲评。需要手动精修时，一键导出分轨清晰的剪映 / CapCut 草稿，完整保留竖屏裁切构图、可编辑花字、自动生成的标准响度混音轨与静音保留的分轨素材，并附带导出后成片帧数与 AAC 音画偏移检查工具。
 
-## 工作原理与配套工具
+## 架构与两个自包含技能
 
-整个技能包包含两个自包含技能：**`video-recap`**（四层体系化视频剪辑与解说总编排）和 **`video-reference`**（本地拆解参考成片的信息密度、前 3 秒爆点结构、删废话节奏与片型对齐信号）。
+仓库包含两个可独立安装的技能：**`video-recap`** 负责完整的视频剪辑与解说生产；**`video-reference`** 按需在本地拆解一部你喜欢的参考成片，分析它的前 3 秒钩子、剧情压缩密度、删废话节奏和配乐起伏，生成不含原片剧透的参考笔记 `REFERENCE_NOTES.md`。
 
-- **开箱即用主依赖 + 开源权重按需缓存**：`pyproject.toml` 正式声明 `[project]` 主依赖（`numpy`、`scipy`、`opencv-python-headless`、`onnxruntime`、`demucs`、`torchaudio`、`soundfile`、`Pillow`）；轻量 Apache-2.0/MIT ONNX 权重（`yunet`、`yolox_s`）由 `_models.py` 首次按 SHA-256 自动校验落本机缓存，不进 git。核心裁剪/渲染/质检仍可纯标准库 + `ffmpeg` 降级运行；外部云端请求仅在显式配置 ASR/TTS 时触发（详见[远程调用披露](skills/video-recap/references/remote-services.md)）。
-- **Markdown 记方案，`timeline.json` 做交付**：`BRIEF.md`、`MEDIA_NOTES.md`、`EDIT_PLAN.md`、`PROMO.md` 为人类可读 Markdown；全部 13 支 CLI 围绕单一 `timeline.json` v3 协作，局部返修只重跑单一步骤。
+项目所有方案和笔记都保存为人类可直接修改的 Markdown（`BRIEF.md`、`MEDIA_NOTES.md`、`EDIT_PLAN.md`、`PROMO.md`），全部命令行工具则围绕同一份 `timeline.json` v3 读写交接。
 
 ```mermaid
 flowchart LR
-    src(["源视频 / 字幕 / BGM"]) --> l1["第1层 · 极简拉片<br/>probe · transcribe · frames"]
-    l1 --> l2["第2层 · 片型 Playbook<br/>MEDIA_NOTES · EDIT_PLAN"]
+    src(["源视频 / 字幕 / 配乐"]) --> l1["1. 拉片摸底<br/>probe · transcribe · frames"]
+    l1 --> l2["2. 选片型与写稿<br/>MEDIA_NOTES · EDIT_PLAN"]
     l2 --> tl["timeline.json v3"]
-    l3a["第3层 · 精剪与声音<br/>tighten · separate · beats · tts"] -.-> tl
-    l3b["第3层 · 取景与包装<br/>reframe · packaging · plan"] -.-> tl
-    tl --> render["成片渲染 (-14 LUFS)<br/>render.py → final.mp4"]
-    tl --> check["第4层 · 双层质检<br/>check.py → check.json + report.html"]
+    l3a["精剪与声音<br/>tighten · separate · beats · tts"] -.-> tl
+    l3b["构图与包装<br/>reframe · packaging · plan"] -.-> tl
+    tl --> render["渲染成片 (-14 LUFS)<br/>render.py → final.mp4"]
+    tl --> check["本地质检与看片页<br/>check.py → check.json + report.html"]
     tl --> jy["剪映多轨草稿<br/>export_jianying.py"]
 ```
 
-| 技能 | 组成 | 产出物 |
+| 技能 | 包含内容 | 主要产出 |
 |---|---|---|
-| [`video-recap`](skills/video-recap/) | 6 支核心 CLI（`probe.py`、`frames.py`、`transcribe.py`、`tts.py`、`render.py`、`check.py`）+ 7 支按需配套工具（`plan.py`、`tighten.py`、`separate.py`、`beats.py`、`reframe.py`、`packaging.py`、`export_jianying.py`）+ 4 套 Playbook 与 3 篇公共心法 | `out/final.mp4`、`timeline.json`、`check.json`、`out/qa/report.html`、`out/jianying/` |
-| [`video-reference`](skills/video-reference/) | 1 支纯本地参考拆片 CLI（`analyze_reference.py`）：输出 `craft_signals`（前 3 秒爆点、原片压缩比、空隙分布、能量抬升与四大片型对齐提示）与抽帧拼图 | `reference_metrics.json`、`contact_sheet.jpg`、`REFERENCE_NOTES.md` |
+| [`video-recap`](skills/video-recap/) | 6 支核心工具（探测、抽帧、转写、配音、渲染、质检）、7 支按需配套工具（长篇配镜、人声分离、音乐卡点、对白精剪、横转竖、花字包装、剪映导出）、4 套片型方案与 3 篇公共心法 | `out/final.mp4`、`timeline.json`、`check.json`、`out/qa/report.html`、`out/jianying/` |
+| [`video-reference`](skills/video-reference/) | 1 支纯本地参考拆片工具 `analyze_reference.py`，输出节奏与声画指标及抽帧拼图 | `reference_metrics.json`、`contact_sheet.jpg`、`REFERENCE_NOTES.md` |
 
 ## 安装
 
-### 1. 准备运行环境与主依赖
+### 1. 准备运行环境
 
-需要 **Python 3.10+** 与 `PATH` 中的 **`ffmpeg` / `ffprobe`**；推荐安装仓库主依赖以开箱启用人声分离、频谱卡点与本地 ONNX 人脸/人物精修：
+需要 **Python 3.10+** 以及 `PATH` 中的 **`ffmpeg` / `ffprobe`**。安装项目主依赖即可开箱使用 Demucs 人声分离、频谱卡点与本地 ONNX 人脸人物检测；如果只做基础剪辑、渲染和物理质检，核心工具也可以只靠 Python 标准库和 `ffmpeg` 运行。开源 ONNX 模型权重（YuNet、YOLOX-s）会在首次使用时按 SHA-256 校验并缓存到 `~/.cache/video-recap/models`，不随代码仓库分发。
 
 ```bash
-brew install ffmpeg          # macOS（如需烧录硬字幕，建议 brew install ffmpeg-full）
-pip install -e .             # 安装 numpy/scipy/opencv-python-headless/onnxruntime/demucs/Pillow 等主依赖
-python3 scripts/smoke_models.py --download yunet yolox_s   # 可选：预缓存并校验开源 ONNX 权重
+brew install ffmpeg          # macOS（如需烧录硬字幕，建议安装 brew install ffmpeg-full）
+pip install -e .             # 安装 numpy、scipy、opencv-python-headless、onnxruntime、demucs、Pillow 等依赖
+python3 scripts/smoke_models.py --download yunet yolox_s   # 可选：提前缓存并校验开源模型权重
 ```
 
-如需接入云端 ASR 或云端配音，按需配置环境变量（如 `ASR_API_URL` + `ASR_API_KEY`，或 `FISH_API_KEY` / `OPENAI_API_KEY` / `INDEX_TTS_ENDPOINT`），完整说明见[远程调用披露](skills/video-recap/references/remote-services.md)。
+核心链路默认在本地运行；只有在你显式配置云端语音转写或云端配音环境变量（如 `ASR_API_URL` / `ASR_API_KEY`、`FISH_API_KEY`、`OPENAI_API_KEY`、`INDEX_TTS_ENDPOINT`）时才会发起外发请求，完整清单见[远程调用披露](skills/video-recap/references/remote-services.md)。
 
 ### 2. 安装技能到编程 Agent
 
@@ -109,14 +102,14 @@ python3 scripts/smoke_models.py --download yunet yolox_s   # 可选：预缓存�
 <details>
 <summary><strong>Google Antigravity (AGY) · Codex CLI · OpenCode · OpenClaw 安装方式</strong></summary>
 
-**Google Antigravity (AGY)**：通过 `agy` CLI 一键安装（会导入 `.claude-plugin/plugin.json` 至 `~/.gemini/config/plugins/`，在 Antigravity CLI 与 Antigravity App 中自动同步，可用 `/video-recap` 与 `/video-reference` 调用；详见[官方 Skills 文档](https://antigravity.google/docs/skills)）：
+**Google Antigravity (AGY)**：通过 `agy` CLI 一键安装，会自动导入 `.claude-plugin/plugin.json` 并在 Antigravity CLI 与 App 中同步生效，安装后可用 `/video-recap` 和 `/video-reference` 调用（详见[官方 Skills 文档](https://antigravity.google/docs/skills)）：
 
 ```bash
 agy plugin install https://github.com/zenstory-ai/video-recap-skills
 agy plugin list
 ```
 
-也可按需将 `skills/video-recap` 与 `skills/video-reference` 放入工作区 `.agents/skills/`（项目级）或 `~/.gemini/config/skills/`（全局，App / CLI / IDE 通用）。
+也可以直接把 `skills/video-recap` 与 `skills/video-reference` 放进工作区的 `.agents/skills/`，或放进全局目录 `~/.gemini/config/skills/`。
 
 **Codex CLI**
 
@@ -125,7 +118,7 @@ codex plugin marketplace add zenstory-ai/video-recap-skills
 codex plugin add video-recap-skills@video-recap
 ```
 
-**OpenCode**：按[官方 Agent Skills 文档](https://opencode.ai/docs/skills/)，项目级技能位于 `.opencode/skills/<name>/SKILL.md`：
+**OpenCode**：按[官方 Agent Skills 文档](https://opencode.ai/docs/skills/)，将技能链接到 `.opencode/skills/`：
 
 ```bash
 git clone https://github.com/zenstory-ai/video-recap-skills.git
@@ -144,29 +137,33 @@ openclaw skills list
 
 </details>
 
-ClawHub 分发由[显式发布清单](.clawhub/publish.json)管理；历次版本变更见 [CHANGELOG.md](CHANGELOG.md)。
+ClawHub 分发清单见 [.clawhub/publish.json](.clawhub/publish.json)，历次版本变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 快速开始
 
-安装后直接用自然语言告诉 Agent 视频路径与剪辑需求即可：
+装好后不用记命令行参数，直接用自然语言把视频路径和想法告诉 Agent 即可：
 
 ```text
-# 1. 强节奏卡点混剪（montage-short，30–60s，去原声 + 副歌抬升 + 自动重拍吸附）
-用 /path/to/ep1.mp4 到 ep4.mp4 和 /path/to/bgm.flac 剪一个 45 秒 3:4 竖屏爆点混剪，前 3 秒高燃前置、卡重拍、跨原生切点逐镜居中并生成 report.html。
+# 1. 高燃卡点混剪（30–60 秒）
+用 /path/to/ep1.mp4 到 ep4.mp4 和 /path/to/bgm.flac 剪一条 45 秒 3:4 竖屏高燃混剪，
+前 3 秒把最燃的反击放最前面，切点踩重拍、高潮进副歌，出完片给我看对比报告。
 
-# 2. 原声对白快剪（dialogue-fastcut，30–90s，Demucs 分离换曲 + 去空隙 + J/L-Cut 反应镜）
-把 /path/to/ep2.mp4 剪成 60 秒原声对白快剪，用 Demucs 分离原片配乐换新 BGM，压掉废话与死空隙，长单镜按需插反应镜并导出剪映草稿。
+# 2. 原声对白快剪（30–90 秒）
+把 /path/to/ep2.mp4 里主角反击那场戏剪成 60 秒竖屏快剪，
+把原片配乐分离掉换成新 BGM，删掉废话和停顿但别切残台词，顺便导一份剪映草稿。
 
-# 3. 营销号快节奏解说（commentary-short，1–2m，双色字幕 + 动态花字 + 1.1x 配音）
-用 /path/to/ep1.mp4 和 ep2.mp4 做一条 80 秒 3:4 快节奏解说，留 2 段完整爆点原声、旁白与原声双色字幕区分，加避脸避标动态花字并导出剪映草稿。
+# 3. 快节奏剧情解说（1–2 分钟）
+用 /path/to/ep1.mp4 和 ep2.mp4 做一条 80 秒 3:4 竖屏快节奏解说，
+先给我看钩子和旁白稿再配音，中间留 2 段完整爆点原声，旁白和原声字幕分颜色，重点词加点花字。
 
-# 4. 长篇跨集解说与参考拆片（long-form-recap / video-reference）
-把 /path/to/ep1..ep10.mp4 做成 20 分钟跨集连续解说；或先拆解 /path/to/reference.mp4 的前 3 秒钩子与信息密度生成 REFERENCE_NOTES.md。
+# 4. 长篇跨集解说，或先拆一部参考片
+把 /path/to/ep1..ep10.mp4 做成 20 分钟连续剧情解说；
+或者先帮我拆解 /path/to/reference.mp4 的前 3 秒开场和叙事节奏，整理成参考笔记再按同风格剪。
 ```
 
 ## 剪映草稿导出预览
 
-成片渲染之外，支持导出分轨清晰的剪映/CapCut 草稿继续精修：
+成片渲染之外，可以一键导出带竖屏构图、花字、标准混音与静音保留分轨的剪映 / CapCut 草稿继续精修：
 
 <img alt="导出的剪映多轨草稿：原片、解说、BGM、音效与字幕分轨可编辑" src="docs/jianying-export.jpg" width="100%">
 
@@ -174,10 +171,10 @@ ClawHub 分发由[显式发布清单](.clawhub/publish.json)管理；历次版�
 
 | 类别 | 文档链接 |
 |---|---|
-| **四大片型与公共心法** | [混剪 30-60s](skills/video-recap/references/playbooks/montage-short.md) · [原声对白快剪 30-90s](skills/video-recap/references/playbooks/dialogue-fastcut.md) · [营销号解说 1-2m](skills/video-recap/references/playbooks/commentary-short.md) · [长篇跨集解说 15-40m](skills/video-recap/references/playbooks/long-form-recap.md) · [节奏与爆点](skills/video-recap/references/craft/pacing-and-story.md) · [取景与文字](skills/video-recap/references/craft/framing-and-text.md) · [声音与配乐](skills/video-recap/references/craft/sound-and-music.md) |
-| **工具契约与远程边界** | [timeline.json v3 契约](skills/video-recap/references/timeline-schema.md) · [包装与音效](skills/video-recap/references/packaging-and-sfx.md) · [剪映草稿导出](skills/video-recap/references/jianying-export.md) · [远程调用披露](skills/video-recap/references/remote-services.md) |
-| **仓库架构与边界** | [仓库架构说明](docs/architecture.md) · [生产能力边界与验收原则](docs/production-boundaries.md) · [多轨时间线与剪映协议](docs/timeline-and-jianying.md) · [单测体系](tests/README.md) |
-| **案例与写作参考** | [《这一秒过火》归档案例](examples/guohuo-60s/) · [影视解说文案指南](docs/video-recap-script-writing.md) · [AI 视频分析防编造指南](docs/ai-video-analysis-without-invented-plot.md) |
+| **四套片型与剪辑心法** | [混剪 30-60s](skills/video-recap/references/playbooks/montage-short.md) · [原声对白快剪 30-90s](skills/video-recap/references/playbooks/dialogue-fastcut.md) · [快节奏解说 1-2m](skills/video-recap/references/playbooks/commentary-short.md) · [长篇跨集解说 15-40m](skills/video-recap/references/playbooks/long-form-recap.md) · [节奏与爆点](skills/video-recap/references/craft/pacing-and-story.md) · [取景与文字](skills/video-recap/references/craft/framing-and-text.md) · [声音与配乐](skills/video-recap/references/craft/sound-and-music.md) |
+| **工具契约与远程边界** | [timeline.json v3 契约](skills/video-recap/references/timeline-schema.md) · [动态花字与音效](skills/video-recap/references/packaging-and-sfx.md) · [剪映草稿导出](skills/video-recap/references/jianying-export.md) · [远程调用披露](skills/video-recap/references/remote-services.md) |
+| **仓库架构与工程规范** | [仓库架构说明](docs/architecture.md) · [生产能力边界与验收原则](docs/production-boundaries.md) · [多轨时间线与剪映协议](docs/timeline-and-jianying.md) · [单测体系](tests/README.md) |
+| **案例与实用指南** | [《这一秒过火》归档案例](examples/guohuo-60s/) · [影视解说文案指南](docs/video-recap-script-writing.md) · [AI 视频分析防编造指南](docs/ai-video-analysis-without-invented-plot.md) |
 
 ## 致谢与许可
 
