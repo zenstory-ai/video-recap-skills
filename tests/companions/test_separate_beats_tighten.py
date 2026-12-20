@@ -218,3 +218,72 @@ def test_jl_cut_and_auto_voice_balance_render_and_jianying(tmp_path: Path, requi
     spans, _ = timeline_video_spans(muted_lead_tl)
     bal = _audio.auto_balance_voice_gains(spans, [{"path": narr, "duration": 1.0, "gain": 1.0}], muted_lead_tl)
     assert bal["applied"] is True and bal["orig_db"] is not None and bal["narration_scale"] > 1.2
+
+    # Delayed second BGM segment (e.g. chorus lift with in>0 & at>0 from 44.1kHz source) must NOT go silent after `at`.
+    bgm_44k = _make_wav(tmp_path / "bgm44.wav", [(0.0, 5.0, 0.35)], sr=44100, ch=2)
+    chorus_tl = {
+        "schema_version": 3, "canvas": {"width": 320, "height": 240, "fps": "25"},
+        "sources": {"v1": str(v1), "bgm": str(bgm_44k)},
+        "video": [{"id": "c1", "source": "v1", "in": 0.0, "out": 4.0, "audio": "mute"}],
+        "audio": {"bgm": [
+            {"id": "b1", "source": "bgm", "in": 0.5, "at": 0.0, "out": 2.0, "gain": 0.5, "fade_out": 0.1},
+            {"id": "b1_chorus", "source": "bgm", "in": 2.0, "at": 2.0, "out": 4.0, "gain": 0.5, "fade_in": 0.1},
+        ]},
+    }
+    chorus_mp4 = tmp_path / "chorus.mp4"
+    render.render_timeline(chorus_tl, chorus_mp4, preview=True)
+    tail_rms = _audio.pcm_rms_20ms(chorus_mp4, 2.4, 3.6)
+    assert tail_rms and max(tail_rms) > -35.0
+
+
+def test_v1_1_multisource_tighten_separate_reaction_guard_and_beats_chorus(tmp_path: Path) -> None:
+    # 1) Multi-source tighten_timeline: s1 tightens using s1 segs only; s2 untouched; overlays/subtitles/bgm remapped; short host rejects reaction.
+    tl = {
+        "schema_version": 3, "canvas": {"width": 320, "height": 240, "fps": "25"},
+        "sources": {"s1": "ep1.mp4", "s2": "ep2.mp4", "bgm1": "bgm.mp3"},
+        "video": [
+            {"id": "c1", "source": "s1", "in": 0.0, "out": 8.0, "audio": "keep"},
+            {"id": "c2", "source": "s2", "in": 0.0, "out": 3.0, "audio": "keep", "locked": True},
+        ],
+        "subtitles": [{"start": 8.2, "end": 10.5, "text": "第二集对白"}],
+        "overlays": [{"id": "o1", "source": "s1", "start": 8.5, "end": 10.0, "rect": {"x": 0.1, "y": 0.1, "w": 0.3, "h": 0.1}}],
+        "audio": {"bgm": [{"id": "b1", "source": "bgm1", "in": 0.0, "at": 0.0, "out": 11.0}]},
+    }
+    segs_by_src = {
+        "s1": [{"start": 0.4, "end": 2.0, "text": "第一句"}, {"start": 5.0, "end": 6.5, "text": "第二句"}],
+        "s2": [{"start": 0.2, "end": 1.0, "text": "锁定片段不该被裁"}],
+    }
+    tight_tl, rep = tighten.tighten_timeline(tl, segments_by_source=segs_by_src, max_gap_s=0.28)
+    assert rep and rep[0]["action"] == "split_dead_gaps"
+    assert tight_tl["video"][-1]["id"] == "c2" and tight_tl["video"][-1]["out"] == 3.0  # locked preserved
+    assert tight_tl["subtitles"][0]["start"] < 6.0  # shifted earlier after removing dead gap
+    assert tight_tl["audio"]["bgm"][0]["out"] < 8.0
+
+    # Short host clip (< 5.0s) rejects reaction insert by default.
+    c2_start = sum(float(c["out"]) - float(c["in"]) for c in tight_tl["video"][:-1])
+    _, ins_rep = tighten.apply_reaction_inserts(
+        tight_tl, [{"id": "rx_short_host", "at": round(c2_start + 0.2, 3), "source": "s1", "in": 6.8, "out": 8.8}],
+        cold_open_s=0.0, min_host_shot_s=5.0,
+    )
+    assert ins_rep[0]["status"] == "rejected" and "too short" in ins_rep[0]["reason"]
+
+    # 2) beats.snap_timeline_to_beats: respects native cuts from probe.json, locked clips, remaps overlays, and splits chorus lift!
+    probe_p = tmp_path / "probe.json"
+    probe_p.write_text(json.dumps({"sources": [{"path": "ep1.mp4", "cuts": [4.05]}]}), encoding="utf-8")
+    btl = {
+        "schema_version": 3, "canvas": {"width": 320, "height": 240, "fps": "25"},
+        "sources": {"s1": "ep1.mp4", "bgm1": "bgm.mp3"},
+        "video": [
+            {"id": "v1", "source": "s1", "in": 0.0, "out": 3.92, "audio": "mute"},
+            {"id": "v2", "source": "s1", "in": 5.0, "out": 9.0, "audio": "mute", "locked": True},
+            {"id": "v3", "source": "s1", "in": 10.0, "out": 15.0, "audio": "mute"},
+        ],
+        "overlays": [{"id": "o1", "source": "s1", "start": 8.0, "end": 10.0}],
+        "audio": {"bgm": [{"id": "b1", "source": "bgm1", "in": 0.0, "at": 0.0, "out": 12.92}]},
+    }
+    bdata = {"hook_start_s": 0.0, "downbeats_s": [3.80, 4.15, 7.9, 12.0], "beats_s": [3.80, 4.15], "chorus_lifts_s": [18.0]}
+    snapped, adj = beats.snap_timeline_to_beats(btl, bdata, probe_path=probe_p, max_shift_s=0.35, lead_frames=0, apply_chorus_lift=True)
+    # 4.15 would cross native cut at 4.05 -> must pick 3.80 (shorten) instead of crossing 4.05!
+    assert snapped["video"][0]["out"] <= 4.05 - 0.04
+    assert snapped["video"][1]["out"] == 9.0  # locked untouched
+    assert len(snapped["audio"]["bgm"]) == 2 and snapped["audio"]["bgm"][1]["in"] == 18.0

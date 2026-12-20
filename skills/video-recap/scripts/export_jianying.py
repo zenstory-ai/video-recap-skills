@@ -24,7 +24,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from _audio import ducking_keyframes
-from _common import timeline_video_spans
+from _common import parse_focus, timeline_video_spans
 
 __all__ = ["us", "build_draft", "export_timeline_to_jianying", "main"]
 
@@ -162,6 +162,27 @@ def _rect_to_jy_clip(rect: dict | None, cw: int, ch: int, iw: int, ih: int) -> d
             "scale": {"x": sx, "y": sy}, "transform": {"x": tx, "y": ty}}
 
 
+def _video_framing_to_jy(clip: dict, viewport: dict, cw: int, ch: int, sw: int, sh: int) -> tuple[dict, dict | None]:
+    """Map timeline `viewport.fit`, `clip.crop`, and `clip.focus` into JianYing segment `clip` + optional `material.crop`."""
+    if cw <= 0 or ch <= 0 or sw <= 0 or sh <= 0:
+        return _rect_to_jy_clip(None, cw, ch, sw, sh), None
+    crop = clip.get("crop") if isinstance(clip.get("crop"), dict) and {"x", "y", "w", "h"} <= set(clip["crop"]) else None
+    cx0, cy0, cw0, ch0 = (float(crop["x"]), float(crop["y"]), float(crop["w"]), float(crop["h"])) if crop else (0.0, 0.0, float(sw), float(sh))
+    fit = str(viewport.get("fit") or "contain").lower()
+    if not crop and fit != "cover" and clip.get("focus") is None:
+        return _rect_to_jy_clip(None, cw, ch, sw, sh), None
+    scale_px = (max if fit == "cover" else min)(cw / max(1.0, cw0), ch / max(1.0, ch0))
+    jy_scale = round(scale_px / max(1e-6, min(cw / sw, ch / sh)), 6)
+    fx, fy = parse_focus(clip.get("focus")) or (0.5, 0.5)
+    ox = min(max(0.0, cw0 * scale_px * fx - cw / 2.0), max(0.0, cw0 * scale_px - cw)) if fit == "cover" else 0.0
+    oy = min(max(0.0, ch0 * scale_px * fy - ch / 2.0), max(0.0, ch0 * scale_px - ch)) if fit == "cover" else 0.0
+    vcx, vcy = cx0 + ((ox + cw / 2.0) / scale_px if fit == "cover" else cw0 / 2.0), cy0 + ((oy + ch / 2.0) / scale_px if fit == "cover" else ch0 / 2.0)
+    tx, ty = round(((sw / 2.0 - vcx) * scale_px) / (cw / 2.0), 6), round(-((sh / 2.0 - vcy) * scale_px) / (ch / 2.0), 6)
+    jy_clip = {"alpha": 1.0, "flip": {"horizontal": False, "vertical": False}, "rotation": 0.0, "scale": {"x": jy_scale, "y": jy_scale}, "transform": {"x": tx, "y": ty}}
+    if not crop:
+        return jy_clip, None
+    x0n, y0n, x1n, y1n = round(max(0.0, cx0 / sw), 6), round(max(0.0, cy0 / sh), 6), round(min(1.0, (cx0 + cw0) / sw), 6), round(min(1.0, (cy0 + ch0) / sh), 6)
+    return jy_clip, {"lower_left_x": x0n, "lower_left_y": y1n, "lower_right_x": x1n, "lower_right_y": y1n, "upper_left_x": x0n, "upper_left_y": y0n, "upper_right_x": x1n, "upper_right_y": y0n}
 def _hex_rgb_floats(color: str | None) -> list[float]:
     raw = str(color or "").strip().lstrip("#")
     if len(raw) >= 6:
@@ -250,8 +271,11 @@ def _populate_tracks(ctx: _DraftBuilder, timeline: dict, base_dir: Path | None, 
             raise ValueError(f"JianYing video source has no probed duration: {path}")
         mat_id = ctx.new_id()
         mat = _template("video")
+        jy_clip, mat_crop = _video_framing_to_jy(clip, (timeline.get("canvas") or {}).get("viewport") or {}, ctx.width, ctx.height, w or ctx.width, h or ctx.height)
         mat.update({"duration": int(src_dur_us), "height": h or ctx.height, "id": mat_id,
                     "material_name": os.path.basename(path), "path": path, "width": w or ctx.width})
+        if mat_crop:
+            mat["crop"] = mat_crop
         ctx.materials["videos"].append(mat)
         muted = str(clip.get("audio", "keep")).lower() == "mute"
         gain = 0.0 if muted else float(clip.get("audio_gain", 1.0))
@@ -261,7 +285,7 @@ def _populate_tracks(ctx: _DraftBuilder, timeline: dict, base_dir: Path | None, 
         split_audio = not muted and ((ext_audio_ref and ext_audio_ref != clip["source"]) or (ext_audio_in is not None and abs(float(ext_audio_in) - s_in) > 1e-4))
         seg = ctx.base_seg(mat_id, us(start), us(dur), 0.0 if split_audio else (1.0 if v_kfs else gain), [] if split_audio else v_kfs)
         seg["source_timerange"] = {"start": us(s_in), "duration": us(dur * speed)}
-        seg["clip"] = _rect_to_jy_clip(None, ctx.width, ctx.height, w or ctx.width, h or ctx.height)
+        seg["clip"] = jy_clip
         if speed != 1.0:
             speed_id = ctx.new_id()
             ctx.materials.setdefault("speeds", []).append({"curve_speed": None, "id": speed_id, "mode": 0, "speed": speed, "type": "speed"})
@@ -489,17 +513,11 @@ def export_timeline_to_jianying(
         meta.update({"draft_name": actual_name, "draft_fold_path": draft_dir,
                      "tm_draft_create": ts_ms, "tm_draft_modified": ts_ms})
         content["name"] = actual_name
-        for fname in ("draft_content.json", "draft_info.json"):
-            with open(os.path.join(tmp_dir, fname), "w", encoding="utf-8") as fh:
-                json.dump(content, fh, ensure_ascii=False, indent=2)
-        with open(os.path.join(tmp_dir, "draft_meta_info.json"), "w", encoding="utf-8") as fh:
-            json.dump(meta, fh, ensure_ascii=False, indent=2)
+        for fname, payload in (("draft_content.json", content), ("draft_info.json", content), ("draft_meta_info.json", meta)):
+            Path(tmp_dir, fname).write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         if os.path.isdir(draft_dir) and not _has_content(draft_dir):
             os.rmdir(draft_dir)
         os.replace(tmp_dir, draft_dir)
-    except Exception:
-        shutil.rmtree(tmp_parent, ignore_errors=True)
-        raise
     finally:
         if os.path.exists(tmp_parent):
             shutil.rmtree(tmp_parent, ignore_errors=True)

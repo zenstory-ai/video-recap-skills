@@ -38,15 +38,18 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core
           ffmpeg -version
-      - name: "Install deps (Linux: lint + test)"
+      - name: "Install deps (Linux: lint + test + vision/audio runtime)"
         if: runner.os == 'Linux'
-        run: python -m pip install --disable-pip-version-check ruff==0.15.11 pytest==9.0.2
+        run: python -m pip install --disable-pip-version-check ruff==0.15.11 pytest==9.0.2 numpy scipy opencv-python-headless onnxruntime Pillow
       - name: "Install deps (macOS/Windows: test only)"
         if: runner.os != 'Linux'
         run: python -m pip install --disable-pip-version-check pytest==9.0.2
       - name: Lint (Linux only)
         if: runner.os == 'Linux'
         run: ruff check skills tests scripts conftest.py
+      - name: Runtime dependency smoke (Linux only)
+        if: runner.os == 'Linux'
+        run: python scripts/smoke_models.py
       - name: Tests and packaging contracts (one isolated process per skill)
         env:
           RECAP_REQUIRE_FFMPEG: ${{ runner.os == 'Linux' && '1' || '' }}

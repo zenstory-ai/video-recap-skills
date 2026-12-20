@@ -16,7 +16,7 @@ import transcribe
 
 
 def test_model_registry_uses_permissive_licenses_and_valid_sha256() -> None:
-    assert {"yunet", "mediapipe_pose", "mediapipe_person", "yolox_s"} <= set(_models.MODEL_REGISTRY)
+    assert set(_models.MODEL_REGISTRY) == {"yunet", "yolox_s"}
     for name, spec in _models.MODEL_REGISTRY.items():
         assert spec["license"] in {"Apache-2.0", "MIT"}, (name, spec["license"])
         assert re.fullmatch(r"[0-9a-f]{64}", spec["sha256"]), (name, spec["sha256"])
@@ -197,3 +197,39 @@ def test_transcribe_mlx_whisper_uses_hyphenated_flags(monkeypatch, tmp_path: Pat
     res = transcribe._try_local_whisper(clip, "zh")
     assert res and res[0] == "local:mlx_whisper" and res[1][0]["text"] == "你好"
     assert "--output-format" in seen[0] and "--output-dir" in seen[0]
+
+
+def test_subtitle_duration_mismatch_preflight_and_transcribe(monkeypatch, tmp_path: Path) -> None:
+    clip = tmp_path / "ep.mp4"
+    clip.write_bytes(b"")
+    over_srt = tmp_path / "over.srt"
+    over_srt.write_text("1\n00:02:10,000 --> 00:02:20,000\n超出视频时长\n", encoding="utf-8")
+    short_srt = tmp_path / "short.srt"
+    short_srt.write_text("1\n00:01:00,000 --> 00:01:05,000\n长片过早结束\n", encoding="utf-8")
+
+    # 1) Preflight flags >5s overshoot and <75% on >180s video.
+    src_short = [{"id": "s1", "path": str(clip), "has_video": True, "has_audio": True, "duration_s": 120.0, "subtitle_streams": []}]
+    pf1 = probe.preflight_report(src_short, srt=over_srt)
+    assert any(r["code"] == "subtitle_duration_mismatch" and r["severity"] == "high" for r in pf1["risks"])
+    src_long = [{"id": "s1", "path": str(clip), "has_video": True, "has_audio": True, "duration_s": 300.0, "subtitle_streams": []}]
+    pf2 = probe.preflight_report(src_long, srt=short_srt)
+    assert any(r["code"] == "subtitle_duration_mismatch" and r["severity"] == "high" for r in pf2["risks"])
+
+    # 2) transcribe.transcribe_media surfaces the same mismatch warning.
+    monkeypatch.setattr(transcribe, "probe_media", lambda _p: {"has_audio": True, "duration_s": 120.0, "subtitle_streams": []})
+    tr = transcribe.transcribe_media(clip, srt_path=over_srt, provider="srt")
+    assert any(w["code"] == "subtitle_duration_mismatch" for w in tr.get("warnings") or ())
+
+
+def test_vision_non_silent_warning_and_avoid_rects(monkeypatch, tmp_path: Path) -> None:
+    import _vision
+
+    monkeypatch.setenv("VIDEO_RECAP_MODEL_CACHE_DIR", str(tmp_path / "empty_cache"))
+    persons, p_warns = _vision.detect_persons_bgr(None, allow_download=False)
+    assert persons == [] and p_warns
+    faces, f_warns = _vision.detect_faces_bgr_with_status(None, allow_download=False)
+    assert faces == [] and f_warns
+
+    # avoid_rects pushes kinetic text away from a broadcast watermark in top_left.
+    res = _vision.choose_safe_text_rect("keyword_pop", face_boxes=[], safe_y=[0.78, 0.90], avoid_rects=[[0.0, 0.0, 0.55, 0.22]])
+    assert res["slot"] != "top_left" and res["avoid_clear"] is True

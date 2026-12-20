@@ -88,7 +88,7 @@ def _display_width(text: str) -> float:
 
 def _tokenize_atomic(text: str) -> list[str]:
     return re.findall(
-        r"[A-Za-z0-9]+(?:[.'%/:+-][A-Za-z0-9]+)*[%％]?|[\u0590-\u08FF\u0400-\u04FF\uFB1D-\uFEFF]+|\s+|.",
+        r"[A-Za-z0-9\u00C0-\u024F\u1E00-\u1EFF]+(?:[.'%/:+-][A-Za-z0-9\u00C0-\u024F\u1E00-\u1EFF]+)*[%％]?|[\u0590-\u08FF\u0400-\u04FF\uFB1D-\uFEFF]+|[\u0E00-\u0E7F]+|\s+|.",
         text,
     )
 
@@ -251,7 +251,12 @@ def write_ass(
     req_font = float(cfg.get("font_size", 46))
     font_size = max(14, int(min(req_font * (ky if "font_size" not in cfg else 1.0), usable_w / max(1, max_chars))))
     font_name = str(cfg.get("font_name") or "PingFang SC")
-    primary = normalize_ass_color(cfg.get("primary_color"), "&H00FFFFFF")
+    has_narr = any(c.get("style") != "dialogue" and str(c.get("text") or "").strip() for c in cues)
+    has_dial = any(c.get("style") == "dialogue" and str(c.get("text") or "").strip() for c in cues)
+    mixed_roles = has_narr and has_dial
+    narr_default = "&H0000E6FF" if mixed_roles else "&H00FFFFFF"  # warm yellow #FFE600 when paired with white dialogue
+    primary = normalize_ass_color(cfg.get("narration_color") or cfg.get("primary_color"), narr_default)
+    dialogue_col = normalize_ass_color(cfg.get("dialogue_color"), "&H00FFFFFF" if mixed_roles else "&H00E8E8E8")
     outline_col = normalize_ass_color(cfg.get("outline_color"), "&H00000000")
     outline, shadow, glow = round(float(cfg.get("outline", 2.5)), 2), round(float(cfg.get("shadow", 1.0)), 2), float(cfg.get("glow", 0.0))
     strip_punct = bool(cfg.get("strip_trailing_punct", True))
@@ -259,12 +264,17 @@ def write_ass(
     raw_enc = cfg.get("encoding")
     encoding = int(raw_enc) if raw_enc is not None else (-1 if rtl else 1)
 
+    # Auto-fit max_chars/font_size slightly if long non-CJK cues would spill past 2 lines.
+    if cues and any(len(wrap_subtitle_text(str(c.get("text") or ""), max_chars, strip_trailing_punct=strip_punct).splitlines()) > 2 for c in cues):
+        max_chars = int(round(max_chars * 1.25))
+        font_size = max(14, int(min(font_size, round(usable_w / max(1, max_chars)))))
+
     lines = [
         "[Script Info]", "ScriptType: v4.00+", "WrapStyle: 0", "ScaledBorderAndShadow: yes",
         f"PlayResX: {cw}", f"PlayResY: {ch}", "", "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
         f"Style: Default,{font_name},{font_size},{primary},&H000000FF,{outline_col},&H64000000,-1,0,0,0,100,100,0,0,1,{outline},{shadow},2,{margin_l},{margin_r},{margin_v},{encoding}",
-        f"Style: Dialogue,{font_name},{font_size},&H00E8E8E8,&H000000FF,{outline_col},&H64000000,0,0,0,0,100,100,0,0,1,{outline},{shadow},2,{margin_l},{margin_r},{margin_v},{encoding}",
+        f"Style: Dialogue,{font_name},{font_size},{dialogue_col},&H000000FF,{outline_col},&H64000000,0,0,0,0,100,100,0,0,1,{outline},{shadow},2,{margin_l},{margin_r},{margin_v},{encoding}",
     ]
     if glow > 0:
         lines.append(

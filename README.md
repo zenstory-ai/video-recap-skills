@@ -37,63 +37,62 @@ https://github.com/user-attachments/assets/f3c2df0c-6869-4f5b-8f4c-cce70b58b667
 
 ## 核心剪辑与解说工艺
 
-大多数自动化剪辑的问题不在模型，而在缺少基本的编导与后期规范。我们将真实成片制作中的剪辑与解说经验沉淀到技能和工具链中——由多模态 Agent 负责拉片、叙事与画面判断，本地脚本负责精准裁切、配音测时、混音与质检：
+大多数自动化剪辑的问题不在模型，而在把片型、编导思路、视听工具与质检混成一团。`video-recap-skills` 围绕单一入口（`skills/video-recap/SKILL.md`）与 `timeline.json` v3 契约，解耦为**极简拉片摸底 → 四大片型独立 Playbook 与公共心法 → 视听原子 CLI 与开源小模型 → 全维度双层质检与单文件看片页**四层体系：
 
-### 1. 拉片看图与叙事结构
-- **对照画面与字幕稿定主线**：Agent 直接看带时间戳的抽帧拼图（必要时做局部裁切放大），核对人物、表情、动作与台词对应关系后再写分镜方案，避免脱离画面的臆测。
-- **单线叙事与声画分工**：开场前 3 秒抓核心冲突起手，全片围绕一条完整事件线推进；旁白只负责交代前情与人物动机，不复述画面和台词，把情绪落点留给原片表演与关键对白。
+### 1. 四大片型独立工作流（`references/playbooks/`）
+- **混剪（`montage-short`，30–60s）**：去原声、纯强节奏 BGM 卡点；`beats.py` 频谱分析自动跳过平淡前奏并吸附重拍/切副歌；前 3 秒爆点前置，避无声张嘴特写（哭喊/痛呼豁免）。
+- **原声对白快剪（`dialogue-fastcut`，30–90s）**：留对白、`separate.py`（Demucs + 对白能量守卫）分离原乐换新曲；`tighten.py` 多源去死空隙并按声学低谷落刀，仅长单镜（>5s）按需插 0–3 个 J/L-Cut 反应镜。
+- **营销号快节奏解说（`commentary-short`，1–2 分钟）**：强冲突钩子 + 高密说书旁白 + 1–3 段完整爆点原声；支持 `tts.py --speed`（≤1.15x）、自动声量拉齐与避脸避标动态花字。
+- **长篇跨集连续解说（`long-form-recap`，15–40 分钟）**：跨 10–40 集极简 `MEDIA_NOTES.md` 拉主线与关系线 → `plan.py` 逐句配镜/通读稿/分抽 QA → 分块长片渲染与章节卡。
 
-### 2. 旁白与原声的节奏配比
-- **段落式推进，减少碎切**：常规解说以整段旁白（10–25 秒）连贯推进剧情，在冲突高潮或关键对手戏处完整保留原声片段（5–15 秒，一分钟成片约切换 2–4 次），不把原片台词切在半句。
-- **画面匹配与声道隔离**：铺旁白时优先切听者反应、动作细节或空镜，避开正脸开口说话的镜头；纯旁白底镜静音处理，防止闪避回弹时漏出原片人声；配乐选用纯音乐，避免与旁白和原声互相干扰。
+### 2. 第 1 层极简拉片与源头防坑
+- **字幕停顿分块 + 无声视觉活跃段**：`transcribe.py` 按自然停顿切易读文本块，配合 `probe.py --scenes` 自动标出 ≥10 秒无台词但切点密集的纯画面高光；仅对候选段用 `frames.py` 定向抽图核实。
+- **双版本字幕时长错配前置校验**：`probe.py --preflight` 与 `transcribe.py` 自动比对外挂字幕末句与视频总长，第一时间拦住片源/字幕版本错配。
+- **便宜确认点与防幻觉铁律**：先对齐钩子、主线与纯文字旁白稿再跑配音/分离/渲染；联网查人物关系仅作摸底，进片事件与台词必须 100% 以本片字幕和抽帧事实为准。
 
-### 3. 配音连贯性与声画对齐
-- **整篇连续合成与校音分离**：使用 Fish Audio（默认 `s2.1-pro-free`）时支持整篇连续合成，保持上下文语气一致，可保留 `[chuckle]`、`[sigh]` 等轻微语气；多音字、年份与缩写通过 `spoken_text` 单独标注读音，成片字幕仍保持干净原文。
-- **按实测时长排镜头**：先测算每句真实配音时长，超长时优先精简文案或延展画面，不做音频变速挤压；切镜点落在旁白句末停顿处并保留自然气口；双行字幕按语义停顿折行，默认去掉行尾标点。
+### 3. 视听原子能力、横转竖与通用动态花字
+- **VLM 定语义 + 本地 ONNX 小模型精修横转竖**：`reframe.py` 结合 YuNet（人脸 5 点关键点）与 `onnxruntime` YOLOX-s（人物/头肩框）做静态居中精修、抗顶部水印、带 `crop` 局部坐标对齐与 `--split-on-cuts` 跨原生切点拆段；人工精修镜头标 `locked: true` 防覆盖；`export_jianying.py` 完整导出 `cover`/`focus`/`crop` 竖屏构图。
+- **声音闭环与双色字幕**：`mix.auto_balance_voices`（含 >48 段长片分块渲染）自动拉齐旁白与原声响度并输出 `voice_bgm_snr_db`；旁白与原声混排自动双色区分；可选 `color.dehaze_luma` 仅校亮度黑电平、不动色相保肤色。
+- **通用开源动态花字与 Remotion 打通**：`packaging.py kinetic` 提供 `keyword_pop`/`emphasis`/`chapter_card` 三类通用开源原语，自动避人脸、底栏字幕与原片台标热区（`avoid_rects`），同步映射至剪映文字轨与 Remotion `PackagingOverlay.tsx`。
 
-### 4. 画幅构图与逐镜选材
-- **先确认画幅再动剪**：制作前先确认成片比例（`3:4`、`9:16` 或 `16:9`）以及构图方式（满画幅裁切或保留原画幅）。
-- **竖屏满画幅逐镜对焦**：横屏剧集转 `3:4` 满画幅时，看图逐镜指定主体构图焦点；双人正反打按原片切点拆段分别对准说话人，剔除转身虚焦和无效过场，避免直接居中裁切导致主体偏出画面。
-
-### 5. 动态包装与音效规范
-- **可定制的 Remotion 透明包装**：内置现代简约排版起点（如 `drama-recap` 无底框双层花字与上下压暗渐变），支持按片子气质直接调整字体、配色与入场节奏；花字简短补充潜台词，避开人脸和字幕安全区。
-- **真实音效素材与离线回退**：音效调用真实音频素材，自动避开旁白和原声对白区间；未安装 Node 环境时，可切换纯本地静态 PNG 包装。
-
-### 6. 物理质检与人工复核
-- **区分硬性错误与复核提示**：文件损坏、缺画面、缺音轨、分辨率异常等物理问题直接阻断；黑场过渡、长定格、响度偏低、切点音频或疑似叠字等依赖语境的情况仅作提示，汇总至复核清单（`review_hints`）交由 Agent 抽帧确认，不靠固定字速阈值或关键词规则误判。
+### 4. 双层非阻塞质检与单文件看片页
+- **物理硬伤 vs. 语境提示**：`check.py` 仅对流损坏、缺音画、几何/CFR 异常判 `fail`；闪帧、`±3` 帧残镜、片尾截断、多源字幕偏移、双帧张嘴、源-成片裁丢脸、五点四维封面打分、镜头抖动/曝光跳变与超 2 行字幕汇总至 `review_hints`（模型降级透明写入 `limitations`）。
+- **零依赖单文件 `out/qa/report.html`**：`--inspect-dir` 自动生成带本地播放器、`review_hints` 一键跳转与全部抽帧拼图的看片页；传 `--compare prev.mp4` 开启新旧版本同步 A/B 盲评。
 
 ## 工作原理与配套工具
 
-整个技能包包含两个自包含技能：**`video-recap`**（通用视频剪辑与解说制作）和 **`video-reference`**（按需拆解参考成片的镜头节奏、响度与版式，整理出可复用的脱敏参考笔记）。
+整个技能包包含两个自包含技能：**`video-recap`**（四层体系化视频剪辑与解说总编排）和 **`video-reference`**（本地拆解参考成片的信息密度、前 3 秒爆点结构、删废话节奏与片型对齐信号）。
 
-- **零第三方 Python 依赖、默认本地运行**：核心链路只需 Python 3.10+ 标准库与 `ffmpeg` / `ffprobe`，无需 `pip install`，也无需必填 API Key；仅在显式配置云端转写或云端配音时才会发起外部请求（详见[远程调用披露](skills/video-recap/references/remote-services.md)）。
-- **Markdown 记方案，`timeline.json` 做交付**：需求（`BRIEF.md`）、看片笔记（`MEDIA_NOTES.md`）、剪辑方案（`EDIT_PLAN.md`）与宣发备忘（`PROMO.md`）均为人类可读的 Markdown；剪辑、配音、混音、包装、字幕、质检与剪映导出围绕同一份 `timeline.json` 协作，调整单个镜头或单句台词时只需局部重跑对应步骤。
+- **开箱即用主依赖 + 开源权重按需缓存**：`pyproject.toml` 正式声明 `[project]` 主依赖（`numpy`、`scipy`、`opencv-python-headless`、`onnxruntime`、`demucs`、`torchaudio`、`soundfile`、`Pillow`）；轻量 Apache-2.0/MIT ONNX 权重（`yunet`、`yolox_s`）由 `_models.py` 首次按 SHA-256 自动校验落本机缓存，不进 git。核心裁剪/渲染/质检仍可纯标准库 + `ffmpeg` 降级运行；外部云端请求仅在显式配置 ASR/TTS 时触发（详见[远程调用披露](skills/video-recap/references/remote-services.md)）。
+- **Markdown 记方案，`timeline.json` 做交付**：`BRIEF.md`、`MEDIA_NOTES.md`、`EDIT_PLAN.md`、`PROMO.md` 为人类可读 Markdown；全部 13 支 CLI 围绕单一 `timeline.json` v3 协作，局部返修只重跑单一步骤。
 
 ```mermaid
 flowchart LR
-    src(["源视频"]) --> inspect["拉片与转写<br/>probe · frames · transcribe"]
-    inspect --> plan["Agent 编导方案<br/>MEDIA_NOTES.md · EDIT_PLAN.md"]
-    plan --> tl["timeline.json"]
-    tts["配音测时<br/>tts.py"] -.-> tl
-    pkg["包装与音效<br/>packaging.py"] -.-> tl
+    src(["源视频 / 字幕 / BGM"]) --> l1["第1层 · 极简拉片<br/>probe · transcribe · frames"]
+    l1 --> l2["第2层 · 片型 Playbook<br/>MEDIA_NOTES · EDIT_PLAN"]
+    l2 --> tl["timeline.json v3"]
+    l3a["第3层 · 精剪与声音<br/>tighten · separate · beats · tts"] -.-> tl
+    l3b["第3层 · 取景与包装<br/>reframe · packaging · plan"] -.-> tl
     tl --> render["成片渲染 (-14 LUFS)<br/>render.py → final.mp4"]
-    tl --> check["物理体检与复核清单<br/>check.py → check.json"]
+    tl --> check["第4层 · 双层质检<br/>check.py → check.json + report.html"]
     tl --> jy["剪映多轨草稿<br/>export_jianying.py"]
 ```
 
 | 技能 | 组成 | 产出物 |
 |---|---|---|
-| [`video-recap`](skills/video-recap/) | 6 支核心原子 CLI（`probe.py`、`frames.py`、`transcribe.py`、`tts.py`、`render.py`、`check.py`）+ 3 支按需配套工具（Remotion/PNG 包装 `packaging.py`、剪映/CapCut 导出 `export_jianying.py`、旁白逐句配镜 `plan.py`） | `out/final.mp4`、`timeline.json`、`check.json`、`out/jianying_draft/` |
-| [`video-reference`](skills/video-reference/) | 1 支纯本地参考拆片 CLI（`analyze_reference.py`）：实测镜头切点、时长分布、响度密度并抽帧拼图 | `reference_metrics.json`、`contact_sheet.jpg`、`REFERENCE_NOTES.md` |
+| [`video-recap`](skills/video-recap/) | 6 支核心 CLI（`probe.py`、`frames.py`、`transcribe.py`、`tts.py`、`render.py`、`check.py`）+ 7 支按需配套工具（`plan.py`、`tighten.py`、`separate.py`、`beats.py`、`reframe.py`、`packaging.py`、`export_jianying.py`）+ 4 套 Playbook 与 3 篇公共心法 | `out/final.mp4`、`timeline.json`、`check.json`、`out/qa/report.html`、`out/jianying/` |
+| [`video-reference`](skills/video-reference/) | 1 支纯本地参考拆片 CLI（`analyze_reference.py`）：输出 `craft_signals`（前 3 秒爆点、原片压缩比、空隙分布、能量抬升与四大片型对齐提示）与抽帧拼图 | `reference_metrics.json`、`contact_sheet.jpg`、`REFERENCE_NOTES.md` |
 
 ## 安装
 
-### 1. 准备基础环境
+### 1. 准备运行环境与主依赖
 
-只需 **Python 3.10+** 与 `PATH` 中的 **`ffmpeg` / `ffprobe`**（默认纯本地即可运行）：
+需要 **Python 3.10+** 与 `PATH` 中的 **`ffmpeg` / `ffprobe`**；推荐安装仓库主依赖以开箱启用人声分离、频谱卡点与本地 ONNX 人脸/人物精修：
 
 ```bash
 brew install ffmpeg          # macOS（如需烧录硬字幕，建议 brew install ffmpeg-full）
+pip install -e .             # 安装 numpy/scipy/opencv-python-headless/onnxruntime/demucs/Pillow 等主依赖
+python3 scripts/smoke_models.py --download yunet yolox_s   # 可选：预缓存并校验开源 ONNX 权重
 ```
 
 如需接入云端 ASR 或云端配音，按需配置环境变量（如 `ASR_API_URL` + `ASR_API_KEY`，或 `FISH_API_KEY` / `OPENAI_API_KEY` / `INDEX_TTS_ENDPOINT`），完整说明见[远程调用披露](skills/video-recap/references/remote-services.md)。
@@ -152,17 +151,17 @@ ClawHub 分发由[显式发布清单](.clawhub/publish.json)管理；历次版�
 安装后直接用自然语言告诉 Agent 视频路径与剪辑需求即可：
 
 ```text
-# 1. 多集剧情解说（先看拼图定主线，段落式旁白 + 完整原声对手戏）
-用 /path/to/ep1.mp4 和 /path/to/ep2.mp4 做一个三分钟剧情解说，围绕同一条主线剪辑，保留关键原声对白与人物反应。
+# 1. 强节奏卡点混剪（montage-short，30–60s，去原声 + 副歌抬升 + 自动重拍吸附）
+用 /path/to/ep1.mp4 到 ep4.mp4 和 /path/to/bgm.flac 剪一个 45 秒 3:4 竖屏爆点混剪，前 3 秒高燃前置、卡重拍、跨原生切点逐镜居中并生成 report.html。
 
-# 2. 访谈 / 播客高光切片（纯本地，原声不加旁白）
-把 /path/to/interview.mp4 剪成 90 秒 9:16 竖屏金句切片，配安全区双语字幕和模糊背景，不加旁白。
+# 2. 原声对白快剪（dialogue-fastcut，30–90s，Demucs 分离换曲 + 去空隙 + J/L-Cut 反应镜）
+把 /path/to/ep2.mp4 剪成 60 秒原声对白快剪，用 Demucs 分离原片配乐换新 BGM，压掉废话与死空隙，长单镜按需插反应镜并导出剪映草稿。
 
-# 3. 3:4 满画幅剧集包装（Remotion 动态花字 + 导出剪映草稿）
-把 /path/to/clip.mp4 剪成 3:4 满画幅解说，用 Remotion 加上无底框双层动效花字与转场音效，渲染成片并导出剪映草稿。
+# 3. 营销号快节奏解说（commentary-short，1–2m，双色字幕 + 动态花字 + 1.1x 配音）
+用 /path/to/ep1.mp4 和 ep2.mp4 做一条 80 秒 3:4 快节奏解说，留 2 段完整爆点原声、旁白与原声双色字幕区分，加避脸避标动态花字并导出剪映草稿。
 
-# 4. 参考成片拆解（video-reference）
-帮我拆解 /path/to/reference.mp4 的镜头节奏、原声配比与包装版式，整理成脱敏的 REFERENCE_NOTES.md。
+# 4. 长篇跨集解说与参考拆片（long-form-recap / video-reference）
+把 /path/to/ep1..ep10.mp4 做成 20 分钟跨集连续解说；或先拆解 /path/to/reference.mp4 的前 3 秒钩子与信息密度生成 REFERENCE_NOTES.md。
 ```
 
 ## 剪映草稿导出预览
@@ -175,7 +174,8 @@ ClawHub 分发由[显式发布清单](.clawhub/publish.json)管理；历次版�
 
 | 类别 | 文档链接 |
 |---|---|
-| **剪辑工艺与技能规范** | [通用剪辑与声画原则](skills/video-recap/references/editorial-craft.md) · [长篇连续解说与 plan.py](skills/video-recap/references/long-form.md) · [长篇写稿与通读改稿](skills/video-recap/references/long-form-script.md) · [竖横屏包装与音效](skills/video-recap/references/packaging-and-sfx.md) · [timeline.json v3 契约](skills/video-recap/references/timeline-schema.md) · [剪映草稿导出](skills/video-recap/references/jianying-export.md) · [远程调用披露](skills/video-recap/references/remote-services.md) |
+| **四大片型与公共心法** | [混剪 30-60s](skills/video-recap/references/playbooks/montage-short.md) · [原声对白快剪 30-90s](skills/video-recap/references/playbooks/dialogue-fastcut.md) · [营销号解说 1-2m](skills/video-recap/references/playbooks/commentary-short.md) · [长篇跨集解说 15-40m](skills/video-recap/references/playbooks/long-form-recap.md) · [节奏与爆点](skills/video-recap/references/craft/pacing-and-story.md) · [取景与文字](skills/video-recap/references/craft/framing-and-text.md) · [声音与配乐](skills/video-recap/references/craft/sound-and-music.md) |
+| **工具契约与远程边界** | [timeline.json v3 契约](skills/video-recap/references/timeline-schema.md) · [包装与音效](skills/video-recap/references/packaging-and-sfx.md) · [剪映草稿导出](skills/video-recap/references/jianying-export.md) · [远程调用披露](skills/video-recap/references/remote-services.md) |
 | **仓库架构与边界** | [仓库架构说明](docs/architecture.md) · [生产能力边界与验收原则](docs/production-boundaries.md) · [多轨时间线与剪映协议](docs/timeline-and-jianying.md) · [单测体系](tests/README.md) |
 | **案例与写作参考** | [《这一秒过火》归档案例](examples/guohuo-60s/) · [影视解说文案指南](docs/video-recap-script-writing.md) · [AI 视频分析防编造指南](docs/ai-video-analysis-without-invented-plot.md) |
 

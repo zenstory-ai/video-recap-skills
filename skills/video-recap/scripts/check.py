@@ -19,9 +19,10 @@ from typing import Any, Sequence
 from _audio import measure_loudness
 from _common import canvas_cover_aspect, has_tool, load_json, parse_fps, probe_media, resolve_source, run_cmd, save_json, timeline_video_spans
 from _qc_probes import (
-    check_cover_candidates, probe_border_bars, probe_flash_and_residual,
-    probe_portrait_and_mouth, probe_speech_tail_and_offset,
+    build_qa_report_html, check_cover_candidates, probe_border_bars, probe_flash_and_residual,
+    probe_motion_and_luma, probe_portrait_and_mouth, probe_speech_tail_and_offset,
 )
+from _subtitles import wrap_subtitle_text
 
 __all__ = ["check_media", "main"]
 
@@ -249,9 +250,10 @@ def check_media(
     promo_path: str | Path | None = None,
     inspect_dir: str | Path | None = None,
     probe_path: str | Path | None = None,
-    transcript_path: str | Path | None = None,
+    transcript_path: str | Path | Sequence[str | Path] | None = None,
     separate_report: str | Path | None = None,
-    allow_download: bool = False,
+    allow_download: bool = True,
+    compare_media: str | Path | None = None,
     face_detector=None,
 ) -> dict[str, Any]:
     """Run all 7 physical-only checks and return check.json v1 payload."""
@@ -366,16 +368,17 @@ def check_media(
             detail = "; ".join(a_fails) if a_fails else f"{loud['integrated']:.1f} LUFS, {loud['true_peak']:.1f} dBTP" + (f" ({'; '.join(a_warns)})" if a_warns else "")
             checks["audio_health"] = _entry(status, detail, {"lufs_i": telemetry["lufs_i"], "true_peak_dbtp": telemetry["true_peak_dbtp"], "dead_air_spans_s": dead_air, "edge_audio_warnings": edge_warns})
 
-    # 6. visual_health (soft warn only: black cards / deliberate freezes / flash / residual / framing / mouth / cover)
+    # 6. visual_health (soft warn only: black cards / freezes / flash / residual / framing / mouth / motion / cover)
     blacks, freezes = _scan_visual(media)
     edge_dark = _scan_edge_luma(media, dur, float((timeline or {}).get("end_fade_s") or 0.0))
     frame_warns = _framing_hints(timeline, base_dir)
     flash_res_warns = probe_flash_and_residual(spans, timeline, probe_path=probe_path) if (timeline and spans) else []
     bar_warns = probe_border_bars(media, dur)
-    vision_warns = probe_portrait_and_mouth(media, dur, timeline, spans, transcript_path=transcript_path, allow_download=allow_download, face_detector=face_detector)
-    cover_rep, cover_warns = check_cover_candidates(media, dur, allow_download=allow_download, face_detector=face_detector)
+    vision_warns = probe_portrait_and_mouth(media, dur, timeline, spans, base_dir=base_dir, transcript_path=transcript_path, allow_download=allow_download, face_detector=face_detector, limitations=limitations)
+    motion_warns = probe_motion_and_luma(media, dur, spans) if spans else []
+    cover_rep, cover_warns = check_cover_candidates(media, dur, allow_download=allow_download, face_detector=face_detector, limitations=limitations)
     telemetry["black_spans"], telemetry["freeze_spans"], telemetry["cover_check"] = blacks, freezes, cover_rep
-    extra_v_hints = [*edge_dark, *frame_warns, *flash_res_warns, *bar_warns, *vision_warns, *cover_warns]
+    extra_v_hints = [*edge_dark, *frame_warns, *flash_res_warns, *bar_warns, *vision_warns, *motion_warns, *cover_warns]
     review_hints.extend({"check": "visual_health", "code": "black_span", **b} for b in blacks)
     review_hints.extend({"check": "visual_health", "code": "freeze_span", **f} for f in freezes)
     review_hints.extend(extra_v_hints)
@@ -396,6 +399,11 @@ def check_media(
             checks["subtitle_and_timing"] = _entry("skip", "Timeline has no subtitles or narration")
         else:
             t_fails, t_warns = [], []
+            st_cfg = timeline.get("subtitle_style") or {}
+            cw_sub = int((timeline.get("canvas") or {}).get("width") or 1080)
+            ch_sub = int((timeline.get("canvas") or {}).get("height") or 1920)
+            max_c = int(st_cfg.get("max_chars", 16 if ch_sub >= cw_sub else 22))
+            strip_p = bool(st_cfg.get("strip_trailing_punct", True))
             for i, s in enumerate(subs):
                 st, en = float(s["start"]), float(s["end"])
                 if en <= st:
@@ -408,6 +416,11 @@ def check_media(
                     msg = f"subtitle[{i - 1}]/{i} overlap at {st:.2f}s"
                     t_warns.append(msg)
                     review_hints.append({"check": "subtitle_and_timing", "code": "subtitle_overlap", "indices": [i - 1, i], "at": st, "detail": msg})
+                wrapped = wrap_subtitle_text(str(s.get("text") or ""), max_c, strip_trailing_punct=strip_p)
+                if len(wrapped.splitlines()) > 2:
+                    msg = f"subtitle[{i}] at {st:.2f}s wraps into {len(wrapped.splitlines())} lines (> 2)"
+                    t_warns.append(msg)
+                    review_hints.append({"check": "subtitle_and_timing", "code": "subtitle_exceeds_two_lines", "index": i, "at_s": round(st, 3), "lines": len(wrapped.splitlines()), "detail": msg})
             for i in range(1, len(narrs)):
                 prev_end = float(narrs[i - 1].get("at", 0.0)) + float(narrs[i - 1].get("duration") or 0.0)
                 cur_at = float(narrs[i].get("at", 0.0))
@@ -430,7 +443,10 @@ def check_media(
         cov_ts = [c["at_s"] for c in (cover_rep.get("candidates") or ())]
         telemetry["inspect_sheets"] = _build_inspect_sheets(media, dur, timeline, Path(inspect_dir), cover_ts=cov_ts)
 
-    return {"schema_version": 1, "media": str(media), "timeline": str(timeline_path) if timeline_path else None, "ok": all(row["status"] != "fail" for row in checks.values()), "checks": checks, "review_hints": review_hints, "telemetry": telemetry, "limitations": limitations}
+    result = {"schema_version": 1, "media": str(media), "timeline": str(timeline_path) if timeline_path else None, "ok": all(row["status"] != "fail" for row in checks.values()), "checks": checks, "review_hints": review_hints, "telemetry": telemetry, "limitations": limitations}
+    if inspect_dir and info and info.get("has_video"):
+        telemetry["report_html"] = build_qa_report_html(result, media, Path(inspect_dir), compare_media=compare_media)
+    return result
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -438,17 +454,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("media", help="Rendered media path.")
     parser.add_argument("--timeline", help="Optional canonical timeline.json to verify geometry/sync/timing against.")
     parser.add_argument("--probe", help="Optional probe.json path (enables +/-3 frame residual native cut bleed detection).")
-    parser.add_argument("--transcript", help="Optional transcript JSON path (enables subtitle offset/bleed & talking-face detection).")
+    parser.add_argument("--transcript", action="append", default=[], help="Optional transcript JSON (`path` or `sid=path`; repeatable for multi-source timelines).")
     parser.add_argument("--separate-report", help="Optional separate.py report JSON to forward vocal-drop review hints.")
     parser.add_argument("--promo", help="Optional PROMO.md path to check quotes/timestamps against timeline (defaults to PROMO.md next to --timeline).")
-    parser.add_argument("--inspect-dir", help="Optional directory to dump head_3s, tail_3s, cover_candidates, and narr_frames sheets.")
+    parser.add_argument("--inspect-dir", help="Optional directory to dump QA sheets and single-file report.html.")
+    parser.add_argument("--compare", help="Optional previous render MP4 path to enable side-by-side A/B blind review in report.html.")
+    parser.add_argument("--no-download", action="store_true", help="Do not download missing ONNX model weights during vision QC probes.")
     parser.add_argument("--out", help="Output check.json path (prints to stdout if omitted).")
     args = parser.parse_args(argv)
     tl = load_json(args.timeline) if args.timeline else None
     report = check_media(
         args.media, timeline=tl, timeline_path=args.timeline, promo_path=args.promo,
-        inspect_dir=args.inspect_dir, probe_path=args.probe, transcript_path=args.transcript,
-        separate_report=args.separate_report,
+        inspect_dir=args.inspect_dir, probe_path=args.probe, transcript_path=args.transcript or None,
+        separate_report=args.separate_report, allow_download=not args.no_download, compare_media=args.compare,
     )
     save_json(args.out, report) if args.out else sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     return 0 if report["ok"] else 1

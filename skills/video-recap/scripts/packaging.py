@@ -45,15 +45,11 @@ _WIN_FONTS = ("C:/Windows/Fonts/msyhbd.ttc", "C:/Windows/Fonts/simhei.ttf", "C:/
 
 def _parse_rgba(color: str, default: tuple[int, int, int, int] = (18, 22, 34, 230)) -> tuple[int, int, int, int]:
     raw = str(color or "").strip().lstrip("#")
-    if len(raw) in {6, 8}:
-        return int(raw[0:2], 16), int(raw[2:4], 16), int(raw[4:6], 16), (int(raw[6:8], 16) if len(raw) == 8 else 255)
-    return default
+    return (int(raw[0:2], 16), int(raw[2:4], 16), int(raw[4:6], 16), int(raw[6:8], 16) if len(raw) == 8 else 255) if len(raw) in {6, 8} else default
 
 
 def _parse_fps(value) -> float:
-    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
-        return float(value)
-    return float(Fraction(value.strip())) if isinstance(value, str) and value.strip() else 30.0
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else (float(Fraction(value.strip())) if isinstance(value, str) and value.strip() else 30.0)
 
 
 def _best_ttc_index(font_path: str) -> int:
@@ -315,6 +311,12 @@ def remotion_init(
                    **({k: c[k] for k in ("kicker", "kind", "rect") if c.get(k)})} for c in (cards or [])]
     norm_callouts = [{"text": str(c.get("text") or ""), "slot": c.get("slot"), "start": float(c["start"]), "end": float(c["end"]),
                       **({k: c[k] for k in ("kicker", "rect") if c.get(k)})} for c in (callouts or [])]
+    norm_kinetics = [{
+        "id": str(o.get("id") or f"k{i}"), "kind": str(o["kinetic"].get("kind") or "keyword_pop"),
+        "text": str(o["kinetic"].get("text") or ""), "subtitle": str(o["kinetic"].get("subtitle") or ""),
+        "color": str(o["kinetic"].get("color") or "#FFD56BFF"), "start": float(o["start"]), "end": float(o["end"]),
+        "rect": o.get("rect"), "motion": str(o.get("motion") or "slide_up"),
+    } for i, o in enumerate(timeline.get("overlays") or [], 1) if isinstance(o.get("kinetic"), dict)]
     rem_cfg, palette = (theme or {}).get("remotion") or {}, dict((theme or {}).get("palette") or {})
     if rem_cfg.get("accent"):
         palette.setdefault("accent", rem_cfg["accent"])
@@ -326,11 +328,11 @@ def remotion_init(
         "headerStyle": str(rem_cfg.get("header_style") or "frosted"), "palette": palette, "slots": (theme or {}).get("slots") or {},
         "viewport": t_canvas.get("viewport") or canvas.get("viewport") or {"x": 0.0, "y": 0.1, "w": 1.0, "h": 0.8},
         "header": {"kicker": kicker, "title": title, "subhead": subhead} if (title or kicker or subhead) else None,
-        "cards": norm_cards, "callouts": norm_callouts, "clips": clips, "showProgress": bool(show_progress and rem_cfg.get("show_progress_bar", True)),
+        "cards": norm_cards, "callouts": norm_callouts, "kinetics": norm_kinetics, "clips": clips, "showProgress": bool(show_progress and rem_cfg.get("show_progress_bar", True)),
     }
     props_path = dest / "src" / "props.json"
     props_path.write_text(json.dumps(props, ensure_ascii=False, indent=2), encoding="utf-8")
-    return {"remotion_dir": str(dest), "props": str(props_path), "duration_frames": props["durationInFrames"], "fps": fps}
+    return {"remotion_dir": str(dest), "props": str(props_path), "duration_frames": props["durationInFrames"], "fps": fps, "kinetics_count": len(norm_kinetics)}
 
 
 def remotion_render(
@@ -437,16 +439,16 @@ _KINETIC_PALETTES = {
 
 
 def apply_kinetic_text(
-    timeline: dict, items: list[dict], *, plates_dir: str | Path,
-    font_file: str = "", base_dir: Path | None = None, allow_download: bool = True, face_detector=None,
+    timeline: dict, items: list[dict], *, plates_dir: str | Path, font_file: str = "", base_dir: Path | None = None,
+    allow_download: bool = True, face_detector=None, avoid_rects: list | None = None,
 ) -> tuple[dict, dict]:
-    """Place generic open-source kinetic text primitives avoiding detected faces and subtitle safe_y."""
+    """Place generic open-source kinetic text primitives avoiding detected faces, subtitle safe_y, and avoid_rects."""
     updated, canvas = copy.deepcopy(timeline), timeline.get("canvas") or {}
     cw, ch, safe_y = int(canvas.get("width") or 1080), int(canvas.get("height") or 1920), (timeline.get("subtitle_style") or {}).get("safe_y")
-    pdir = Path(plates_dir).expanduser().resolve()
+    pdir, sources, existing = Path(plates_dir).expanduser().resolve(), dict(updated.get("sources") or {}), list(updated.get("overlays") or [])
     pdir.mkdir(parents=True, exist_ok=True)
-    sources, existing = dict(updated.get("sources") or {}), list(updated.get("overlays") or [])
     det_fn = face_detector or (lambda tl, t: detect_timeline_faces_at(tl, t, base_dir=base_dir, allow_download=allow_download))
+    base_avoids = list(avoid_rects or (timeline.get("packaging") or {}).get("avoid_rects") or ())
     generated, placed_log, warnings = [], [], []
     for idx, item in enumerate(items, start=1):
         kind = str(item.get("kind") or "keyword_pop")
@@ -457,9 +459,10 @@ def apply_kinetic_text(
         if not text or end <= start:
             continue
         peers = [o["rect"] for o in [*existing, *generated] if isinstance(o.get("rect"), dict) and min(end, o["end"]) - max(start, o["start"]) > 0.05]
-        place = ({"slot": "explicit", "rect": copy.deepcopy(item["rect"]), "face_clear": True, "subtitle_clear": True}
+        avoids = [*base_avoids, *(item.get("avoid_rects") or ())]
+        place = ({"slot": "explicit", "rect": copy.deepcopy(item["rect"]), "face_clear": True, "subtitle_clear": True, "avoid_clear": True}
                  if isinstance(item.get("rect"), dict) else
-                 choose_safe_text_rect(kind, det_fn(updated, (start + end) / 2.0), safe_y=safe_y, occupied_rects=peers, preferred_side=str(item.get("side") or "auto")))
+                 choose_safe_text_rect(kind, det_fn(updated, (start + end) / 2.0), safe_y=safe_y, occupied_rects=peers, preferred_side=str(item.get("side") or "auto"), avoid_rects=avoids))
         rect, pal = place["rect"], {**_KINETIC_PALETTES[kind], **({"title": item["color"]} if item.get("color") else {})}
         lines = [sub, text] if (sub and kind == "chapter_card") else ([text, sub] if sub else [text])
         kid, fade = str(item.get("id") or f"kinetic_{idx}"), (0.14 if kind == "keyword_pop" else 0.18)
@@ -467,7 +470,7 @@ def apply_kinetic_text(
         generated.append({"id": kid, "source": kid, "start": round(start, 3), "end": round(end, 3), "rect": rect,
                           "fade_in": fade, "fade_out": fade, "motion": str(item.get("motion") or "slide_up"),
                           "kinetic": {"kind": kind, "text": text, "subtitle": sub, "color": pal["title"], "slot": place["slot"]}})
-        placed_log.append({"id": kid, "kind": kind, "slot": place["slot"], "rect": rect, "face_clear": place["face_clear"], "subtitle_clear": place["subtitle_clear"]})
+        placed_log.append({"id": kid, "kind": kind, "slot": place["slot"], "rect": rect, "face_clear": place["face_clear"], "subtitle_clear": place["subtitle_clear"], "avoid_clear": place.get("avoid_clear", True)})
         if not place["face_clear"]:
             warnings.append({"code": "kinetic_near_face", "id": kid, "detail": "all candidate slots partially touch a face box"})
     updated["sources"], updated["overlays"] = sources, _upsert_overlays(existing, generated)
@@ -486,10 +489,8 @@ def main(argv: list[str] | None = None) -> int:
         p = sub.add_parser(cname)
         p.add_argument("timeline")
         p.add_argument("--theme", required=(cname == "apply"), default=None)
-        for opt in ("--themes-dir", "--cards", "--callouts"):
-            p.add_argument(opt, default=None)
-        for opt in ("--title", "--kicker", "--subhead"):
-            p.add_argument(opt, default="")
+        for opt in ("--themes-dir", "--cards", "--callouts", "--title", "--kicker", "--subhead"):
+            p.add_argument(opt, default="" if opt in {"--title", "--kicker", "--subhead"} else None)
         if cname == "apply":
             for opt in ("--font-file", "--plates-dir", "--out"):
                 p.add_argument(opt, default="" if opt == "--font-file" else None)
@@ -517,26 +518,22 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(list_themes(args.themes_dir), ensure_ascii=False, indent=2))
         return 0
     tl_path = Path(args.timeline).expanduser().resolve()
-    tl = json.loads(tl_path.read_text(encoding="utf-8"))
+    tl, out_p, rc = json.loads(tl_path.read_text(encoding="utf-8")), (Path(args.out).expanduser().resolve() if getattr(args, "out", None) else tl_path), 0
     if args.cmd == "remotion-init":
         theme = load_theme(args.theme, themes_dir=args.themes_dir) if args.theme else None
         print(json.dumps(remotion_init(tl, args.out_dir, theme=theme, title=args.title, kicker=args.kicker, subhead=args.subhead,
                                        cards=_load_opt_json(args.cards), callouts=_load_opt_json(args.callouts), show_progress=not args.no_progress), ensure_ascii=False, indent=2))
         return 0
-    out_p, rc = (Path(args.out).expanduser().resolve() if args.out else tl_path), 0
     if args.cmd == "apply":
-        updated, report = apply_theme(tl, load_theme(args.theme, themes_dir=args.themes_dir),
-                                      plates_dir=Path(args.plates_dir) if args.plates_dir else (out_p.parent / "plates"),
-                                      title=args.title, kicker=args.kicker, subhead=args.subhead,
-                                      cards=_load_opt_json(args.cards), callouts=_load_opt_json(args.callouts), font_file=args.font_file)
+        updated, report = apply_theme(tl, load_theme(args.theme, themes_dir=args.themes_dir), plates_dir=Path(args.plates_dir) if args.plates_dir else (out_p.parent / "plates"),
+                                      title=args.title, kicker=args.kicker, subhead=args.subhead, cards=_load_opt_json(args.cards), callouts=_load_opt_json(args.callouts), font_file=args.font_file)
         rc = 1 if (args.strict and any(w["code"] in {"overlay_collision", "overlay_subtitle_overlap"} for w in report["warnings"])) else 0
     elif args.cmd == "remotion-render":
         out_vid = Path(args.out_video) if args.out_video else (out_p.parent / "media" / "plates" / f"remotion_overlay.{'mov' if args.codec == 'prores' else 'webm'}")
         updated, report = remotion_render(args.remotion_dir, tl, out_video=out_vid, codec=args.codec, node_modules=args.node_modules)
     elif args.cmd == "kinetic":
         raw_items = _load_opt_json(args.items)
-        updated, report = apply_kinetic_text(tl, raw_items if isinstance(raw_items, list) else raw_items.get("items", []),
-                                             plates_dir=Path(args.plates_dir) if args.plates_dir else (out_p.parent / "plates"),
+        updated, report = apply_kinetic_text(tl, raw_items if isinstance(raw_items, list) else raw_items.get("items", []), plates_dir=Path(args.plates_dir) if args.plates_dir else (out_p.parent / "plates"),
                                              font_file=args.font_file or "", base_dir=tl_path.parent, allow_download=not args.no_download)
     else:
         events = _load_opt_json(args.sfx)

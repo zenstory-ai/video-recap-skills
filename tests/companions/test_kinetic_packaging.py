@@ -69,3 +69,31 @@ def test_apply_kinetic_text_renders_and_exports_jianying_native_text(tmp_path: P
     draft = json.loads((Path(draft_dir) / "draft_content.json").read_text(encoding="utf-8"))
     k_tracks = [t for t in draft["tracks"] if t["name"].startswith("kinetic_text")]
     assert k_tracks and sum(len(t["segments"]) for t in k_tracks) == 3
+
+    # remotion-init bridges overlays[].kinetic into props.json['kinetics']!
+    rdir = tmp_path / "remotion_proj"
+    rinfo = packaging.remotion_init(updated, rdir)
+    props = json.loads(Path(rinfo["props"]).read_text(encoding="utf-8"))
+    assert rinfo["kinetics_count"] == 3 and len(props["kinetics"]) == 3
+    assert props["kinetics"][0]["kind"] == "keyword_pop" and props["kinetics"][0]["rect"] == updated["overlays"][0]["rect"]
+
+
+def test_export_jianying_cover_focus_and_crop_framing(tmp_path: Path) -> None:
+    vid = tmp_path / "wide.mp4"
+    vid.write_bytes(b"")
+    tl = {
+        "schema_version": 3,
+        "canvas": {"width": 1080, "height": 1440, "fps": "30", "viewport": {"fit": "cover"}},
+        "sources": {"s1": str(vid)},
+        "video": [{
+            "id": "v1", "source": "s1", "in": 0.0, "out": 3.0, "audio": "mute",
+            "crop": {"x": 0, "y": 0, "w": 1920, "h": 960},
+            "focus": [0.75, 0.5],
+        }],
+    }
+    content, _meta, _notes = export_jianying.build_draft(tl, probe=lambda _p: (10_000_000, 1920, 1080))
+    v_seg = next(t["segments"][0] for t in content["tracks"] if t["type"] == "video")
+    v_mat = content["materials"]["videos"][0]
+    assert v_seg["clip"]["scale"]["x"] > 2.0
+    assert v_seg["clip"]["transform"]["x"] < -0.5  # shifted left so right-side subject centers in portrait frame
+    assert v_mat["crop"]["lower_left_y"] < 0.95  # bottom subtitle strip cropped in JianYing material

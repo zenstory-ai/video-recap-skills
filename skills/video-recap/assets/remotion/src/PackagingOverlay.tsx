@@ -37,6 +37,18 @@ export interface CalloutItem {
   rect?: RectNorm;
 }
 
+export interface KineticItem {
+  id?: string;
+  kind: "keyword_pop" | "emphasis" | "chapter_card";
+  text: string;
+  subtitle?: string;
+  color?: string;
+  start: number;
+  end: number;
+  rect?: RectNorm;
+  motion?: string;
+}
+
 export interface ClipSpan {
   id: string;
   start: number;
@@ -61,6 +73,7 @@ export interface OverlayProps {
   header?: { kicker?: string; title?: string; subhead?: string };
   cards?: CardItem[];
   callouts?: CalloutItem[];
+  kinetics?: KineticItem[];
   clips?: ClipSpan[];
   showProgress?: boolean;
 }
@@ -682,6 +695,61 @@ const CalloutBlock: React.FC<{
   );
 };
 
+const KineticBlock: React.FC<{
+  item: KineticItem;
+  rect: RectNorm;
+}> = ({ item, rect }) => {
+  const frame = useCurrentFrame();
+  const { fps, width, height } = useVideoConfig();
+  const startF = Math.round(item.start * fps);
+  const endF = Math.round(item.end * fps);
+  if (frame < startF || frame > endF || endF <= startF) return null;
+
+  const local = frame - startF;
+  const rem = endF - frame;
+  const pop = spring({ frame: local, fps, config: { damping: 14, stiffness: 210, mass: 0.6 } });
+  const exit = interpolate(rem, [0, 6], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
+  const isCard = item.kind === "chapter_card";
+  const fg = toCss(item.color, item.kind === "keyword_pop" ? "#FFD56B" : "#FFF8EA");
+  const baseUnit = Math.min(width, height);
+  const fontSize = Math.round(baseUnit * (isCard ? 0.034 : item.kind === "emphasis" ? 0.046 : 0.052));
+  const strokeShadow =
+    "0 4px 14px rgba(0,0,0,0.92), -2px -2px 0 #0A0D14, 2px -2px 0 #0A0D14, -2px 2px 0 #0A0D14, 2px 2px 0 #0A0D14";
+
+  return (
+    <div
+      style={{
+        ...rectStyle(rect, width, height),
+        ...(isCard ? frostedSurface("rgba(16, 22, 34, 0.82)", "rgba(229, 193, 108, 0.78)") : {}),
+        borderRadius: isCard ? 14 : 0,
+        padding: isCard ? "10px 18px" : 0,
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        justifyContent: "center",
+        textAlign: "center",
+        fontFamily: FONT_DISPLAY,
+        opacity: Math.min(1, pop * 1.15) * exit,
+        transform: `translateY(${interpolate(pop, [0, 1], [16, 0]).toFixed(2)}px) scale(${interpolate(pop, [0, 1], [0.88, 1]).toFixed(4)})`,
+      }}
+    >
+      {isCard && item.subtitle ? (
+        <div style={{ color: "#F6D684", fontSize: Math.max(16, Math.round(fontSize * 0.62)), fontWeight: 700, letterSpacing: "0.09em", marginBottom: 3 }}>
+          {item.subtitle}
+        </div>
+      ) : null}
+      <div style={{ color: fg, fontSize, fontWeight: 800, lineHeight: 1.15, textShadow: isCard ? "0 2px 8px rgba(0,0,0,0.5)" : strokeShadow }}>
+        {item.text}
+      </div>
+      {!isCard && item.subtitle ? (
+        <div style={{ marginTop: 4, color: "#FFFFFF", fontSize: Math.max(20, Math.round(fontSize * 0.64)), fontWeight: 700, textShadow: strokeShadow }}>
+          {item.subtitle}
+        </div>
+      ) : null}
+    </div>
+  );
+};
+
 const ProgressBar: React.FC<{
   viewport: RectNorm;
   safeY?: [number, number];
@@ -737,6 +805,7 @@ export const PackagingOverlay: React.FC<OverlayProps> = ({
   header,
   cards = [],
   callouts = [],
+  kinetics = [],
   clips = [],
   showProgress = true,
 }) => {
@@ -792,6 +861,10 @@ export const PackagingOverlay: React.FC<OverlayProps> = ({
         const slotName = item.slot || (i % 2 === 0 ? "callout_upper" : "callout_lower");
         const raw = item.rect || slots[slotName] || { x: 0.14, y: 0.21, w: 0.72, h: 0.06 };
         return <CalloutBlock key={`callout-${i}`} item={item} rect={clampAboveSafeY(raw, safeY)} palette={palette} />;
+      })}
+      {kinetics.map((item, i) => {
+        const raw = item.rect || { x: 0.06, y: 0.08, w: 0.48, h: 0.13 };
+        return <KineticBlock key={item.id || `kinetic-${i}`} item={item} rect={clampAboveSafeY(raw, safeY)} />;
       })}
       {effectiveProgress ? <ProgressBar viewport={viewport} safeY={safeY} clips={clips} palette={palette} /> : null}
     </AbsoluteFill>

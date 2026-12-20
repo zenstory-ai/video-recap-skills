@@ -336,6 +336,25 @@ def _try_http_asr(media_path: Path, lang: str | None) -> tuple[str, list[dict[st
         return "api", _format_segments(raw_segs)
 
 
+def _subtitle_duration_warning(segments: Sequence[dict[str, Any]], duration_s: float, provider: str) -> dict[str, Any] | None:
+    if not provider.startswith("srt") or duration_s <= 0 or not segments:
+        return None
+    last_end = max(float(s.get("end") or 0.0) for s in segments)
+    if last_end > duration_s + 5.0:
+        return {
+            "code": "subtitle_duration_mismatch", "severity": "high",
+            "last_cue_end_s": round(last_end, 2), "video_duration_s": round(duration_s, 2),
+            "detail": f"外挂字幕末句 {last_end:.2f}s 超过视频总长 {duration_s:.2f}s 逾 5s，疑似片源与字幕版本不一致。",
+        }
+    if duration_s > 180.0 and last_end < duration_s * 0.75:
+        return {
+            "code": "subtitle_duration_mismatch", "severity": "high",
+            "last_cue_end_s": round(last_end, 2), "video_duration_s": round(duration_s, 2),
+            "detail": f"长片（{duration_s:.1f}s）外挂字幕末句仅到 {last_end:.1f}s（<75%），疑似片源与字幕版本不一致。",
+        }
+    return None
+
+
 def transcribe_media(
     media_path: str | Path,
     *,
@@ -367,6 +386,9 @@ def transcribe_media(
         }
         if cuts:
             payload["visual_active_gaps"] = find_visual_active_gaps(segments, cuts, dur_s)
+        mm_warn = _subtitle_duration_warning(segments, dur_s, used)
+        if mm_warn:
+            payload["warnings"] = [mm_warn]
         if note:
             payload["note"] = note
         return payload
@@ -409,6 +431,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.media, srt_path=args.srt, provider=args.provider, lang=args.lang,
         probe_path=args.probe, pause_gap_s=args.pause_gap, target_block_s=max(30.0, args.block_minutes * 60.0),
     )
+    for w in result.get("warnings") or ():
+        sys.stderr.write(f"warning[{w['code']}]: {w['detail']}\n")
     if args.out_srt and result["segments"]:
         write_srt(result["segments"], args.out_srt)
     if args.digest:

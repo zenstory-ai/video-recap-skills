@@ -111,3 +111,42 @@ def test_reframe_same_camera_alignment_no_zoom_and_frames_preview(tmp_path: Path
     out_mp4 = tmp_path / "reframed.mp4"
     res = render.render_timeline(out_tl, out_mp4, preview=True)
     assert out_mp4.is_file() and res["canvas"]["width"] == 360 and res["canvas"]["height"] == 480
+
+
+def test_reframe_crop_remap_split_on_cuts_and_locked_protection(tmp_path: Path) -> None:
+    fake_vid = tmp_path / "wide.mp4"
+    probe_p = tmp_path / "probe.json"
+    # Include a dense 0.15s flash cut at 2.15s right after 2.0s; --split-on-cuts must ignore <0.6s micro-fragments!
+    probe_p.write_text(json.dumps({"sources": [{"path": str(fake_vid), "cuts": [2.0, 2.15]}]}), encoding="utf-8")
+
+    tl = {
+        "schema_version": 3,
+        "canvas": {"width": 1080, "height": 1440, "fps": "30", "viewport": {"fit": "cover"}},
+        "sources": {"s1": str(fake_vid)},
+        "video": [
+            # Spans native cut at 2.0s; also has crop [480..1440] on 1920x1080.
+            {"id": "c_span", "source": "s1", "in": 0.5, "out": 3.5, "audio": "keep", "audio_in": 10.5, "crop": {"x": 480, "y": 0, "w": 960, "h": 1080}},
+            # Locked clip must preserve manual focus untouched.
+            {"id": "c_lock", "source": "s1", "in": 4.0, "out": 6.0, "audio": "mute", "locked": True, "focus": [0.22, 0.44]},
+        ],
+    }
+
+    def fake_det(_p: Path, ts: list[float]) -> list[dict]:
+        # Full-frame eye at x=0.50 lies at x=0.50 inside crop [0.25..0.75]; at t>2.0 eye shifts to 0.65 (-> 0.80 in crop).
+        ex = 0.50 if ts[0] < 2.0 else 0.65
+        return [{"faces": [{"bbox": [ex - 0.04, 0.25, 0.08, 0.14], "score": 0.9, "eye_center": [ex, 0.30]}], "poses": [], "sharpness_bands": [], "warnings": ["demo_warn"]}]
+
+    # Without --split-on-cuts: warns about spanning native cut and preserves locked clip + propagates warnings.
+    out1, rep1 = reframe.reframe_timeline(tl, probe_path=probe_p, split_on_cuts=False, detector_fn=fake_det)
+    assert any("clip_spans_native_cut" in w for w in rep1["clips"][0]["warnings"])
+    assert "demo_warn" in rep1["warnings"]
+    assert out1["video"][1]["focus"] == [0.22, 0.44] and rep1["clips"][1]["mode"] == "locked"
+
+    # With --split-on-cuts: splits c_span at 2.0s into 2 clips, shifts audio_in by +1.5s, and remaps crop-local focus!
+    out2, rep2 = reframe.reframe_timeline(tl, probe_path=probe_p, split_on_cuts=True, detector_fn=fake_det)
+    assert rep2["splits_applied"] == 1 and len(out2["video"]) == 3
+    assert out2["video"][0]["id"] == "c_span_s1" and out2["video"][1]["id"] == "c_span_s2"
+    assert abs(out2["video"][1]["audio_in"] - 12.0) < 1e-4
+    # Crop-local focus on second half reflects remapped x=0.80 (clamped by portrait half_w on 960x1080 crop)!
+    assert out2["video"][1]["focus"][0] > out2["video"][0]["focus"][0]
+    assert out2["video"][2]["focus"] == [0.22, 0.44]

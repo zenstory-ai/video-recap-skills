@@ -57,7 +57,7 @@ def test_qc_probes_portrait_cut_face_talking_mouth_empty_and_cover(tmp_path: Pat
 
     # Cover candidate check flags off-center / edge-cropped face as non-blocking hint.
     cov, cov_hints = _qc_probes.check_cover_candidates(Path("dummy.mp4"), 4.0, face_detector=fake_det)
-    assert len(cov["candidates"]) == 3
+    assert len(cov["candidates"]) == 5
     assert any(h["code"] == "cover_candidate_offcenter_or_cropped" for h in cov_hints)
 
 
@@ -99,3 +99,63 @@ def test_check_media_end_to_end_dual_layer_non_blocking_hints_and_cover_sheet(tm
     assert "separation_dialogue_patched" in codes
     assert rep["telemetry"]["cover_check"]["recommended_s"] is not None
     assert Path(rep["telemetry"]["inspect_sheets"]["cover_candidates"]).is_file()
+    assert Path(rep["telemetry"]["report_html"]).is_file()
+    assert "QA Report" in Path(rep["telemetry"]["report_html"]).read_text(encoding="utf-8")
+
+
+def test_v1_1_dual_color_subs_dehaze_qc_source_crop_cover_4d_and_ab_report(tmp_path: Path) -> None:
+    import _subtitles
+
+    # 1) Dual-color ASS subtitles (narration warm yellow + dialogue white) & Vietnamese/Latin wrapping.
+    ass_p = _subtitles.write_ass(
+        [
+            {"start": 0.0, "end": 2.0, "text": "旁白解说台词", "style": "narration"},
+            {"start": 2.1, "end": 4.0, "text": "Người chiến thắng không bao giờ bỏ cuộc giữa chừng", "style": "dialogue"},
+        ],
+        {"width": 1080, "height": 1440},
+        tmp_path / "dual.ass",
+    )
+    ass_txt = ass_p.read_text(encoding="utf-8")
+    assert "&H0000E6FF" in ass_txt and "&H00FFFFFF" in ass_txt
+
+    # 2) Luma-only dehaze filter never alters hue/saturation (saturation=1.0).
+    assert "saturation=1.0" in render._dehaze_luma_filter({"color": {"dehaze_luma": 0.1}}, {})
+    assert render._dehaze_luma_filter({}, {}) == ""
+
+    # 3) Source-vs-output portrait_cropped_out_face + dual-frame talking mouth exemption note + 5-point 4D cover check.
+    src_p = tmp_path / "src.mp4"
+    src_p.write_bytes(b"")
+    tl = {
+        "schema_version": 3, "canvas": {"width": 1080, "height": 1440, "fps": "30", "viewport": {"fit": "cover"}},
+        "sources": {"s1": str(src_p)},
+        "video": [
+            {"id": "v_missed", "source": "s1", "in": 0.0, "out": 2.0, "audio": "mute", "focus": [0.9, 0.4]},
+            {"id": "v_mouth", "source": "s1", "in": 2.0, "out": 4.0, "audio": "mute", "focus": [0.5, 0.4]},
+        ],
+    }
+    spans, _ = check.timeline_video_spans(tl)
+
+    def fake_det(path: Path, t_s: float) -> list[dict]:
+        if path == src_p:
+            return [{"bbox": [0.10, 0.20, 0.18, 0.25], "score": 0.92}]  # source has clear face on left
+        if t_s < 2.0:
+            return []  # rendered portrait missed the face!
+        return [{"bbox": [0.35, 0.20, 0.26, 0.34], "score": 0.94, "mouth": [[0.45, 0.44 if t_s < 3.05 else 0.47]], "mouth_width_ratio": 0.40, "luma": 35.0, "sharpness": 12.0}]
+
+    hints = _qc_probes.probe_portrait_and_mouth(Path("out.mp4"), 4.0, tl, spans, base_dir=tmp_path, face_detector=fake_det)
+    codes = {h["code"] for h in hints}
+    assert "portrait_cropped_out_face" in codes
+    assert "talking_face_under_muted_or_narration" in codes
+    assert any("哭喊" in h["detail"] for h in hints if h["code"] == "talking_face_under_muted_or_narration")
+
+    cov, cov_hints = _qc_probes.check_cover_candidates(Path("out.mp4"), 40.0, face_detector=fake_det)
+    assert len(cov["candidates"]) == 5
+    assert any("dim/overexposed" in h["detail"] and "blurry" in h["detail"] for h in cov_hints)
+
+    # 4) Single-file report.html with --compare A/B blind review UI.
+    r_html = Path(_qc_probes.build_qa_report_html(
+        {"ok": True, "checks": {"container_valid": {"status": "pass", "detail": "ok"}}, "review_hints": hints, "limitations": ["demo"], "telemetry": {}},
+        tmp_path / "cur.mp4", tmp_path / "qa_ab", compare_media=tmp_path / "prev.mp4",
+    ))
+    html_txt = r_html.read_text(encoding="utf-8")
+    assert "盲评模式" in html_txt and "vidPrev" in html_txt and "demo" in html_txt

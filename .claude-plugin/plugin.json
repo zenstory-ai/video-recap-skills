@@ -1,6 +1,6 @@
 {
   "name": "video-recap-skills",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Four-layer AI video editing and recap skill pack across 4 playbooks (montage, dialogue fastcut, commentary short, long-form recap), atomic CLIs (tighten, separate, beats, reframe, kinetic text, dual-layer QA), local open-source ONNX models, and timeline.json v3. 四层体系化 AI 视频剪辑与解说技能包：四大片型 Playbook、极简拉片、去空隙精剪/人声分离/BGM卡点/横转竖/通用花字原子 CLI、全维度双层质检与剪映导出。",
   "author": {
     "name": "PiteChen"

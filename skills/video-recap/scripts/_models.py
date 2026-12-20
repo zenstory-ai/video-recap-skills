@@ -27,6 +27,7 @@ __all__ = [
 _CHUNK_BYTES = 1024 * 256
 
 # Verified OpenCV Zoo ONNX weights (permissive Apache-2.0 / MIT licenses, exact Git-LFS SHA-256).
+# Every registered model is directly wired into `_vision.py` (no unused stubs).
 MODEL_REGISTRY: dict[str, dict[str, Any]] = {
     "yunet": {
         "filename": "face_detection_yunet_2023mar.onnx",
@@ -39,34 +40,12 @@ MODEL_REGISTRY: dict[str, dict[str, Any]] = {
             "https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx",
         ),
     },
-    "mediapipe_pose": {
-        "filename": "pose_estimation_mediapipe_2023mar.onnx",
-        "license": "Apache-2.0",
-        "sha256": "9d89c599319a18fb7d2e28451a883476164543182bafca5f09eb2cf767ed2f3f",
-        "size_bytes": 5557238,
-        "purpose": "lightweight head/shoulder/upper-body pose landmarks for reframing",
-        "urls": (
-            "https://github.com/opencv/opencv_zoo/raw/main/models/pose_estimation_mediapipe/pose_estimation_mediapipe_2023mar.onnx",
-            "https://huggingface.co/opencv/pose_estimation_mediapipe/resolve/main/pose_estimation_mediapipe_2023mar.onnx",
-        ),
-    },
-    "mediapipe_person": {
-        "filename": "person_detection_mediapipe_2023mar.onnx",
-        "license": "Apache-2.0",
-        "sha256": "47fd5599d6fa17608f03e0eb0ae230baa6e597d7e8a2c8199fe00abea55a701f",
-        "size_bytes": 11990159,
-        "purpose": "person ROI detector paired with pose estimation when faces are turned away",
-        "urls": (
-            "https://github.com/opencv/opencv_zoo/raw/main/models/person_detection_mediapipe/person_detection_mediapipe_2023mar.onnx",
-            "https://huggingface.co/opencv/person_detection_mediapipe/resolve/main/person_detection_mediapipe_2023mar.onnx",
-        ),
-    },
     "yolox_s": {
         "filename": "object_detection_yolox_2022nov.onnx",
         "license": "Apache-2.0",
         "sha256": "c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063",
         "size_bytes": 35858002,
-        "purpose": "general person/subject bounding boxes for multi-person and no-face fallback",
+        "purpose": "ONNX Runtime person/head-shoulder bounding boxes for framing safety and no-face fallback",
         "urls": (
             "https://github.com/opencv/opencv_zoo/raw/main/models/object_detection_yolox/object_detection_yolox_2022nov.onnx",
             "https://huggingface.co/opencv/object_detection_yolox/resolve/main/object_detection_yolox_2022nov.onnx",

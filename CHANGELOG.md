@@ -10,6 +10,28 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-20
+
+**真实视觉/音频能力闭环、单文件看片对比页与实战剪辑工艺深化版本**：补齐 v1.0 全部工程断链（真 `onnxruntime` YOLOX-s 人物检测、带 `crop` 坐标系、剪映横转竖导出、长片分块响度拉齐、`beats.py` 频谱卡点与副歌切段、动态花字接入 Remotion、双色字幕与安全去雾），新增零依赖单文件 `out/qa/report.html` 看片与 A/B 盲评页，并将大量实战剪辑 Know-How 沉淀进工具与四大 Playbook / Craft。
+
+### Added
+
+- **片源与字幕时长错配前置校验（`probe.py`、`transcribe.py`）**：`probe.py --preflight` 与 `transcribe.py` 读取外挂 `.srt`/`.vtt` 时自动比对字幕末句与视频总时长，末句超出 >5s 或长片（>180s）早于 75% 时报 `subtitle_duration_mismatch`，动工前拦住双版本错配。
+- **真实 ONNX YOLOX-s 人物检测与跨切点拆段（`_vision.py`、`reframe.py`、`export_jianying.py`）**：`_vision.py` 真实接入 `onnxruntime` YOLOX-s 人物/头肩框（替代 OpenCV HOG 占位），有脸时辅助防切双肩/后脑、无脸时叠加清晰度防锁死虚焦前景；`reframe.py` 新增 `--split-on-cuts`（含 `0.6s` 最小子段防密集闪切碎片保护）、`locked: true` 手调保护与结构化 `warnings` 透传；`export_jianying.py` 完整换算并导出 `cover`/`focus`/`crop` 竖屏构图参数。
+- **多源精剪、声学低谷吸附与真实频谱卡点（`tighten.py`、`beats.py`）**：`tighten.py --transcript` 支持多源 `sid=path` 映射、切点 ±0.18s 局部声学低谷吸附、删空隙后自动联动重映射 `subtitles[]`/`overlays[]`/`sfx[]`/`audio.bgm[].out` 以及长单镜（默认 `>5.0s`）反应镜触发守卫；`beats.py` 升级为 `numpy`/`scipy` 40–200 Hz 低频鼓点 + STFT Spectral Flux 起音包络，新增 `--probe` 防吸附跨原生切点与 `--apply-chorus-lift` 副歌自动切段。
+- **双色字幕、安全亮度去雾、台标避让与 Remotion 动效打通（`_subtitles.py`、`render.py`、`packaging.py`、`PackagingOverlay.tsx`）**：`_subtitles.py` 在旁白与原声混排时自动双色区分（旁白暖黄 `#FFE600` / 原声纯白 `#FFFFFF`，支持 `narration_color`/`dialogue_color`），增强拉丁/越南/泰语词边界折行与自适应防超 2 行；`render.py` 新增 `voice_bgm_snr_db` 实测人声-BGM 信噪比遥测与可选纯亮度去灰 `color.dehaze_luma`（不动色相保肤色）；`packaging.py kinetic` 支持 `avoid_rects` 与画面四角 5% 台标热区避让，`remotion-init` 自动把 `overlays[].kinetic` 透传至 `PackagingOverlay.tsx` 渲染流畅动效。
+- **全维度质检升级与零依赖单文件看片页（`check.py`、`_qc_probes.py`）**：`check.py` 支持多源 `--transcript sid=path`、自适应 16/24 镜双帧口部帧差检测（附哭喊/痛呼/震惊豁免提示）、源-成片对照 `portrait_cropped_out_face`（消除空镜误报）、5 点四维封面打分（居中/不切边/亮度/清晰度/脸占比）、手持抖动/曝光突变（`shaky_or_whip_pan`/`luma_jump`）与超 2 行字幕提示；`--inspect-dir` 自动生成单文件 `out/qa/report.html`（内置播放器、`review_hints` 一键跳转与全部拼图），支持 `--compare prev.mp4` 并排同步与一键盲评。
+
+### Changed
+
+- **模型注册与质检下载策略统一（`_models.py`、`check.py`、`scripts/smoke_models.py`）**：`_models.py` 精简为全部真实可运行的 `{"yunet", "yolox_s"}` 零空壳注册表；`check.py` 默认允许按需本地缓存并提供 `--no-download`，视觉模型跳过或降级时透明披露至 `check.json["limitations"]`；`scripts/smoke_models.py` 同步升级为真实 `yunet` + `yolox_s` 前向推理冒烟，CI 新增 Linux 真实依赖冒烟作业。
+- **README、Schema 与实战剪辑 Know-How 全面同步**：双语 `README.md` / `README_EN.md` 更新为四层架构、四大片型、主依赖安装与 13 支 CLI 完整口径；`timeline-schema.md` 补全 `reframe_hint`/`locked`/`color`/`kinetic`/`narration_color`/`dialogue_color`/`auto_balance_voices`；`SKILL.md`、`craft/` 与 `playbooks/` 沉淀便宜确认点、选材优先级、花字“翻一层”原则、选歌避坑、情绪解读与事实红线解绑等实战工艺。
+
+### Fixed
+
+- **修复长片分块渲染响度拉齐失效与延迟 BGM 副歌静音（`render.py`）**：`_render_chunked`（>48 段）改为在压平 `__chunks` 前基于原始 `audible_spans` 完成 `auto_balance_voice_gains` 与 `voice_bgm_snr_db` 测量并透传；在 `bgm` 与 `_delay_bus` 的 `adelay` 后补齐 `asetpts=PTS-STARTPTS`，修复 44.1kHz FLAC 等素材在第二段副歌切入后静音的问题。
+- **修复带 `crop` 横转竖坐标错位与分离覆盖反应镜音轨（`reframe.py`、`separate.py`）**：`reframe.py` 启用 `--trim-bottom` 或已有 `crop` 时按 `crop` 局部归一化坐标对齐检测框；`separate.py --update-timeline` 按实际 `audio_source or source` 匹配并保留 `audio_in` 与 `locked` 镜头，避免覆写 `tighten.py --inserts` 生成的反应镜借用音轨。
+
 ## [1.0.0] - 2026-12-20
 
 **四层体系化架构正式版**：保持单一总编排入口（`skills/video-recap/SKILL.md`）与 `timeline.json` v3 统一契约，将原先杂糅的片型、剪辑心法、原子能力与质检彻底解耦为「极简拉片摸底 → 四大片型独立 Playbook 与公共心法 → 视听原子 CLI 与开箱即用主依赖 → 全维度双层质检闭环」四层体系，并同步升级 `video-reference` 拆片标准。
@@ -662,7 +684,8 @@ recap feels like a recap, not captions over a clip.
   MiMo API key. Five independent skills (understanding, script, cut, voiceover, assemble)
   plus a thin orchestrator; optional 剪映 draft export.
 
-[Unreleased]: https://github.com/zenstory-ai/video-recap-skills/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/zenstory-ai/video-recap-skills/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/zenstory-ai/video-recap-skills/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/zenstory-ai/video-recap-skills/compare/v0.10.0...v1.0.0
 [0.10.0]: https://github.com/zenstory-ai/video-recap-skills/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/zenstory-ai/video-recap-skills/compare/v0.8.0...v0.9.0
