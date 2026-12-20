@@ -249,7 +249,10 @@ def _populate_tracks(ctx: _DraftBuilder, timeline: dict, base_dir: Path | None, 
         muted = str(clip.get("audio", "keep")).lower() == "mute"
         gain = 0.0 if muted else float(clip.get("audio_gain", 1.0))
         v_kfs = [] if muted else _windowed_keyframes(kfs.get("original"), start, start + dur, gain, ctx.new_id)
-        seg = ctx.base_seg(mat_id, us(start), us(dur), 1.0 if v_kfs else gain, v_kfs)
+        ext_audio_ref = clip.get("audio_source")
+        ext_audio_in = clip.get("audio_in")
+        split_audio = not muted and ((ext_audio_ref and ext_audio_ref != clip["source"]) or (ext_audio_in is not None and abs(float(ext_audio_in) - s_in) > 1e-4))
+        seg = ctx.base_seg(mat_id, us(start), us(dur), 0.0 if split_audio else (1.0 if v_kfs else gain), [] if split_audio else v_kfs)
         seg["source_timerange"] = {"start": us(s_in), "duration": us(dur * speed)}
         seg["clip"] = _rect_to_jy_clip(None, ctx.width, ctx.height, w or ctx.width, h or ctx.height)
         if speed != 1.0:
@@ -257,6 +260,15 @@ def _populate_tracks(ctx: _DraftBuilder, timeline: dict, base_dir: Path | None, 
             ctx.materials.setdefault("speeds", []).append({"curve_speed": None, "id": speed_id, "mode": 0, "speed": speed, "type": "speed"})
             seg.update({"speed": speed, "extra_material_refs": [speed_id]})
         ctx.add_seg("video", "video", us(start), us(dur), seg)
+        if split_audio:
+            apath = _resolve_ref(timeline, str(ext_audio_ref or clip["source"]), base_dir)
+            adur_us, _, _ = ctx.probe(apath)
+            amat_id = ctx.new_id()
+            amat = _template("audio")
+            amat.update({"duration": int(adur_us or us(dur)), "id": amat_id, "name": os.path.basename(apath), "path": apath})
+            ctx.materials["audios"].append(amat)
+            ain_s = float(ext_audio_in if ext_audio_in is not None else s_in)
+            ctx.add_audio_seg("dialogue", amat_id, us(start), us(dur), us(ain_s), 1.0 if v_kfs else gain, v_kfs)
 
     audio = timeline.get("audio") or {}
     for role, default_gain in (("narration", 1.0), ("sfx", 0.7)):

@@ -13,8 +13,8 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from _audio import (
-    CODEC_PEAK_HEADROOM_DB, bgm_duck_level, build_loudnorm_filter, correct_aac_true_peak,
-    default_bridge, ducking_filters, measure_loudness,
+    CODEC_PEAK_HEADROOM_DB, auto_balance_voice_gains, bgm_duck_level, build_loudnorm_filter,
+    clip_audio_ref, correct_aac_true_peak, default_bridge, ducking_filters, end_fade_window, measure_loudness,
 )
 from _common import (
     color_tag_args, filter_script_args, fit_scale_filter, frame_count, has_tool, load_json,
@@ -49,7 +49,9 @@ def _color_conv(tags: dict[str, Any]) -> str:
 
 
 def _continuous_join(prev: dict[str, Any], nxt: dict[str, Any]) -> bool:
-    return prev["source"] == nxt["source"] and abs(prev["out"] - nxt["in"]) <= 0.05
+    ps, pin = clip_audio_ref(prev)
+    ns, nin = clip_audio_ref(nxt)
+    return ps == ns and abs((pin + (prev["timeline_end"] - prev["timeline_start"])) - nin) <= 0.05
 
 
 def _narration_spans(timeline: dict[str, Any], base_dir: Path | None) -> list[dict[str, Any]]:
@@ -86,6 +88,11 @@ def validate_timeline_physical(timeline: dict[str, Any], *, base_dir: Path | Non
             raise ValueError(f"Clip {span['id']} sets speed {span['speed']}: only muted clips can change speed")
         if span["in"] < 0 or span["out"] > source_info[key]["duration_s"] + 0.15:
             raise ValueError(f"Clip {span['id']} [{span['in']}, {span['out']}] exceeds source duration {source_info[key]['duration_s']:.3f}s")
+        aref, _ = clip_audio_ref(span)
+        if aref != span["source"]:
+            akey = str(resolve_source(timeline, aref, base_dir))
+            if akey not in source_info:
+                source_info[akey] = probe_media(akey)
 
     narrs = _narration_spans(timeline, base_dir)
     warnings: list[str] = []
@@ -215,11 +222,15 @@ def _build_audio_graph(tl: dict[str, Any], base_dir: Path | None, spans: Sequenc
     a_parts, a_concat, buses = [], [], []
     has_audio = False
     for idx, span in enumerate(spans):
-        spath = str(resolve_source(tl, span["source"], base_dir))
-        in_i, sinfo = src_to_idx[spath], source_info[spath]
+        aref, ain = clip_audio_ref(span)
+        apath = str(resolve_source(tl, aref, base_dir))
+        if apath not in src_to_idx:
+            src_to_idx[apath] = inputs.count("-i")
+            inputs.extend(["-i", apath])
+        in_i, sinfo = src_to_idx[apath], source_info[apath]
         albl = f"[aseg_{idx}]"
         qd = span["timeline_end"] - span["timeline_start"]  # 与画面同为整帧时长，音画不随段数漂移
-        af, kept = _clip_afilter(f"[{in_i}:a:0]", albl, spans, idx, span["in"], qd, sinfo)
+        af, kept = _clip_afilter(f"[{in_i}:a:0]", albl, spans, idx, ain, qd, sinfo)
         has_audio = has_audio or kept
         a_parts.append(af)
         a_concat.append(albl)
@@ -302,27 +313,6 @@ _NO_META = ("-map_metadata", "-1", "-map_chapters", "-1")  # deliverables never 
 _CHUNK_CLIPS = 48  # longer timelines render in seeked batches: one graph over whole sources buffers every frame between clips
 
 
-def _end_fade_window(
-    spans: Sequence[dict[str, Any]], narrs: Sequence[dict[str, Any]], subtitles: Sequence[dict[str, Any]], total_dur: float, req_fade_s: float
-) -> tuple[tuple[float, float] | None, str | None]:
-    if req_fade_s <= 0 or total_dur <= 0:
-        return None, None
-    voice_ends = [float(n["end"]) for n in narrs]
-    voice_ends.extend(
-        sp["timeline_start"] + (min(sp["out"], float(kw[1])) - sp["in"]) / sp["speed"]
-        for sp in spans for kw in (sp["clip"].get("keep_windows") or ())
-        if min(sp["out"], float(kw[1])) > max(sp["in"], float(kw[0]))
-    )
-    voice_ends.extend(float(s["end"]) for s in subtitles if str(s.get("text") or "").strip())
-    last_voice = max(voice_ends, default=0.0)
-    safe_start = max(0.0, total_dur - req_fade_s, last_voice)
-    fade_dur = total_dur - safe_start
-    if fade_dur < 0.05:
-        return None, f"end_fade {req_fade_s:.2f}s skipped: last speech ends at {last_voice:.2f}s (video {total_dur:.2f}s)"
-    warn = f"end_fade clamped from {req_fade_s:.2f}s to {fade_dur:.2f}s after last speech ({last_voice:.2f}s)" if fade_dur < req_fade_s - 0.02 else None
-    return (round(safe_start, 4), round(fade_dur, 4)), warn
-
-
 def _render_chunked(timeline: dict[str, Any], out: Path, spans: Sequence[dict[str, Any]], source_info: dict[str, dict[str, Any]],
                     base_dir: Path | None, canvas: dict[str, Any], size: tuple[int, int], fps_frac: Fraction, tmp: Path,
                     warnings: Sequence[str] = (), **kw: Any) -> dict[str, Any]:
@@ -339,11 +329,21 @@ def _render_chunked(timeline: dict[str, Any], out: Path, spans: Sequence[dict[st
             path = str(resolve_source(timeline, sp["source"], base_dir))
             sinfo, qd = source_info[path], sp["timeline_end"] - sp["timeline_start"]
             s0 = max(0.0, sp["in"] - 1.0)
+            v_idx = inputs.count("-i")
             inputs += ["-ss", f"{s0:.4f}", "-t", f"{sp['in'] - s0 + qd + 0.5:.4f}", "-i", path]
             local = {**sp, "in": sp["in"] - s0, "out": sp["out"] - s0}
-            vp.append(_clip_vfilter(f"[{k}:v:0]", f"[v{k}]", local, sinfo, cw, ch, fps_str, frame_count(sp["duration"], fps_frac),
+            vp.append(_clip_vfilter(f"[{v_idx}:v:0]", f"[v{k}]", local, sinfo, cw, ch, fps_str, frame_count(sp["duration"], fps_frac),
                                     canvas.get("backdrop") or {}, canvas.get("viewport")))
-            af, kept = _clip_afilter(f"[{k}:a:0]", f"[a{k}]", spans, ci + k, local["in"], qd, sinfo)
+            aref, ain = clip_audio_ref(sp)
+            if aref == sp["source"] and abs(ain - sp["in"]) < 1e-4:
+                a_idx, a_local_in, asinfo = v_idx, local["in"], sinfo
+            else:
+                apath = str(resolve_source(timeline, aref, base_dir))
+                as0, asinfo = max(0.0, ain - 1.0), source_info[apath]
+                a_idx = inputs.count("-i")
+                inputs += ["-ss", f"{as0:.4f}", "-t", f"{ain - as0 + qd + 0.5:.4f}", "-i", apath]
+                a_local_in = ain - as0
+            af, kept = _clip_afilter(f"[{a_idx}:a:0]", f"[a{k}]", spans, ci + k, a_local_in, qd, asinfo)
             any_orig_audio = any_orig_audio or kept
             ap.append(af)
         n = len(vp)
@@ -392,7 +392,7 @@ def render_timeline(
     pre = validate_timeline_physical(timeline, base_dir=base_dir, strict=strict)
     spans, total_dur, source_info, narrs = pre["spans"], pre["duration_s"], pre["source_info"], pre["narration"]
     req_fade = float(end_fade_s if end_fade_s is not None else (timeline.get("end_fade_s") or 0.0))
-    fade_win, fade_warn = _end_fade_window(spans, narrs, timeline.get("subtitles") or (), total_dur, req_fade)
+    fade_win, fade_warn = end_fade_window(spans, narrs, timeline.get("subtitles") or (), total_dur, req_fade)
     if fade_warn and fade_warn not in pre["warnings"]:
         pre["warnings"].append(fade_warn)
 
@@ -453,8 +453,10 @@ def render_timeline(
                 v_parts.append(f"{cur_v}fade=t=out:st={fade_win[0]:.4f}:d={fade_win[1]:.4f}[vfad]")
                 cur_v = "[vfad]"
 
-        a_parts, has_audio = _build_audio_graph(timeline, base_dir, spans, source_info, src_to_idx, narrs, total_dur, inputs)
         mix_cfg = timeline.get("mix") or {}
+        voice_bal = auto_balance_voice_gains(spans, narrs, timeline, base_dir) if mix_cfg.get("auto_balance_voices", True) else {"applied": False, "narration_scale": 1.0}
+        bal_narrs = [{**n, "gain": round(n["gain"] * voice_bal["narration_scale"], 4)} for n in narrs] if voice_bal.get("applied") else narrs
+        a_parts, has_audio = _build_audio_graph(timeline, base_dir, spans, source_info, src_to_idx, bal_narrs, total_dur, inputs)
         t_lufs, t_tp = float(mix_cfg.get("target_lufs", -14.0)), float(mix_cfg.get("true_peak_dbtp", -1.5))
         init_tp = round(t_tp - CODEC_PEAK_HEADROOM_DB, 2)
         measured = measure_loudness(inputs=inputs, filter_complex=";".join(a_parts), audio_map="[amix_raw]",
@@ -502,7 +504,7 @@ def render_timeline(
                         re_script.unlink(missing_ok=True)
             aac_report = correct_aac_true_peak(out, _reencode_audio, target_tp=t_tp, initial_target=init_tp)
 
-    return {"output": str(out), "canvas": {"width": cw, "height": ch, "fps": fps_str}, "duration_s": total_dur, "preview": preview, "loudness_plan": ln_plan, "aac_true_peak": aac_report, "end_fade": {"start_s": fade_win[0], "duration_s": fade_win[1]} if fade_win else None, "warnings": pre["warnings"]}
+    return {"output": str(out), "canvas": {"width": cw, "height": ch, "fps": fps_str}, "duration_s": total_dur, "preview": preview, "loudness_plan": ln_plan, "aac_true_peak": aac_report, "voice_balance": voice_bal, "end_fade": {"start_s": fade_win[0], "duration_s": fade_win[1]} if fade_win else None, "warnings": pre["warnings"]}
 
 
 def main(argv: Sequence[str] | None = None) -> int:

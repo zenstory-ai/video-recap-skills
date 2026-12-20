@@ -24,6 +24,6 @@
 
 ## 约定与 `check.json`
 
-- `in/out`、`keep_windows` 为源秒数，其余为成片秒数；`end_fade_s` 为可选片尾音画收束淡出（仅在最后一句人声结束后起淡）；`bgm` 默认恒定垫底，仅显式设 `< gain` 的 `bgm_under_narration` 才压低。
+- `in/out`、`keep_windows`、`audio_in` 为源秒数，其余为成片秒数；`video[].audio_source` / `audio_in` 支持挂载分离后的人声轨或反应插入镜（J/L-Cut）；`end_fade_s` 为可选片尾淡出（仅在最后一句人声结束后起淡）；`bgm` 默认恒定垫底，`mix.auto_balance_voices`（默认 `true`）自动拉齐旁白与原声响度。
 - `focus` 为主体在源（或 `crop` 后）画面的归一化坐标 `[cx, cy]`，`cover` 使其居中并贴边防黑边；`speed` 0.5–2 仅静音段可用。`subtitle_style` 自动检测 RTL 语种（如阿拉伯语）或按 `rtl`/`language`/`encoding` 输出 `Encoding=-1`。
 - `check.json` v1 含 7 键（`container_valid`/`decode_integrity`/`geometry_and_cfr`/`av_sync`/`audio_health`/`visual_health`/`subtitle_and_timing`，`status`：`pass|warn|fail|skip`）与 `review_hints`（含暗头尾、竖屏缺 `focus` 跳窗、`PROMO.md` 核对）。

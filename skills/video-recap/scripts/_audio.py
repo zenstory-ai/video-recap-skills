@@ -18,8 +18,10 @@ from _common import filter_script_args, has_tool, resolve_source, run_cmd, timel
 
 __all__ = [
     "CODEC_PEAK_HEADROOM_DB",
+    "auto_balance_voice_gains",
     "bgm_duck_level",
     "build_loudnorm_filter",
+    "clip_audio_ref",
     "coalesce_duck_windows",
     "correct_aac_true_peak",
     "default_bridge",
@@ -27,6 +29,7 @@ __all__ = [
     "ducking_expression",
     "ducking_filters",
     "ducking_keyframes",
+    "end_fade_window",
     "measure_loudness",
     "normalize_wav_rms",
     "pcm_rms_20ms",
@@ -450,3 +453,86 @@ def detect_subtitle_offset_hints(
         if abs(med) >= 0.25 and agree >= max(2, len(shifts) // 2 + 1):
             hints.append(f"{src_label}: subtitle timestamps appear shifted by {med:+.2f}s vs audio ({agree}/{len(shifts)} edges); align external/multi-lang subtitles to prevent clipping or previous-line bleed")
     return hints
+
+
+def _active_rms_db(samples: Sequence[float]) -> float | None:
+    vals = sorted(20.0 * math.log10(max(r, 1e-9) / 32768.0) for r in samples if r > 1e-6)
+    active = [db for db in vals if db > -50.0]
+    if not active:
+        return None
+    # Upper-half RMS approximates speech loudness reliably even on short (<1s) clips.
+    top = active[len(active) // 3:]
+    lin = [10.0 ** (db / 20.0) for db in top]
+    return 20.0 * math.log10(math.sqrt(sum(v * v for v in lin) / len(lin)))
+
+
+def auto_balance_voice_gains(
+    spans: Sequence[dict[str, Any]],
+    narrs: Sequence[dict[str, Any]],
+    timeline: dict[str, Any],
+    base_dir: Path | None = None,
+    *,
+    tolerance_db: float = 1.0,
+    max_boost_db: float = 8.0,
+    max_cut_db: float = 6.0,
+) -> dict[str, Any]:
+    """Measure active narration vs audible original dialogue levels and return a linear narration scale factor."""
+    if not narrs or not spans:
+        return {"applied": False, "narration_scale": 1.0, "reason": "single_voice_layer"}
+    orig_samples: list[float] = []
+    for sp in spans[:8]:
+        clip = sp["clip"]
+        if str(clip.get("audio", "keep")).lower() == "mute":
+            continue
+        gain = float(clip.get("audio_gain", 1.0))
+        if gain <= 0:
+            continue
+        aref = str(clip.get("audio_source") or sp["source"])
+        apath = resolve_source(timeline, aref, base_dir)
+        ain = float(clip.get("audio_in") if clip.get("audio_in") is not None else sp["in"])
+        dur = min(6.0, sp["timeline_end"] - sp["timeline_start"])
+        orig_samples.extend(r * gain for r in pcm_rms_20ms(apath, ain, ain + dur))
+    narr_samples: list[float] = []
+    for n in narrs[:8]:
+        gain = float(n.get("gain", 1.0))
+        if gain <= 0:
+            continue
+        narr_samples.extend(r * gain for r in pcm_rms_20ms(n["path"], 0.0, min(6.0, float(n["duration"]))))
+    orig_db, narr_db = _active_rms_db(orig_samples), _active_rms_db(narr_samples)
+    if orig_db is None or narr_db is None:
+        return {"applied": False, "narration_scale": 1.0, "orig_db": orig_db, "narration_db": narr_db}
+    diff_db = orig_db - narr_db
+    if abs(diff_db) <= tolerance_db:
+        return {"applied": False, "narration_scale": 1.0, "orig_db": round(orig_db, 2), "narration_db": round(narr_db, 2), "delta_db": round(diff_db, 2)}
+    adj_db = max(-max_cut_db, min(max_boost_db, diff_db))
+    scale = round(10.0 ** (adj_db / 20.0), 4)
+    return {
+        "applied": True, "narration_scale": scale, "adjust_db": round(adj_db, 2),
+        "orig_db": round(orig_db, 2), "narration_db": round(narr_db, 2), "delta_db": round(diff_db, 2),
+    }
+
+
+def clip_audio_ref(span: dict[str, Any]) -> tuple[str, float]:
+    c = span["clip"]
+    return str(c.get("audio_source") or span["source"]), float(c["audio_in"] if c.get("audio_in") is not None else span["in"])
+
+
+def end_fade_window(
+    spans: Sequence[dict[str, Any]], narrs: Sequence[dict[str, Any]], subtitles: Sequence[dict[str, Any]], total_dur: float, req_fade_s: float
+) -> tuple[tuple[float, float] | None, str | None]:
+    if req_fade_s <= 0 or total_dur <= 0:
+        return None, None
+    voice_ends = [float(n["end"]) for n in narrs]
+    voice_ends.extend(
+        sp["timeline_start"] + (min(sp["out"], float(kw[1])) - sp["in"]) / sp["speed"]
+        for sp in spans for kw in (sp["clip"].get("keep_windows") or ())
+        if min(sp["out"], float(kw[1])) > max(sp["in"], float(kw[0]))
+    )
+    voice_ends.extend(float(s["end"]) for s in subtitles if str(s.get("text") or "").strip())
+    last_voice = max(voice_ends, default=0.0)
+    safe_start = max(0.0, total_dur - req_fade_s, last_voice)
+    fade_dur = total_dur - safe_start
+    if fade_dur < 0.05:
+        return None, f"end_fade {req_fade_s:.2f}s skipped: last speech ends at {last_voice:.2f}s (video {total_dur:.2f}s)"
+    warn = f"end_fade clamped from {req_fade_s:.2f}s to {fade_dur:.2f}s after last speech ({last_voice:.2f}s)" if fade_dur < req_fade_s - 0.02 else None
+    return (round(safe_start, 4), round(fade_dur, 4)), warn
