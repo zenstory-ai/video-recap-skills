@@ -13,8 +13,8 @@ python3 scripts/export_jianying.py timeline.json --out-dir out/jianying_draft --
 ## 导出内容与限制
 
 - **多轨映射**：
-  - 视频主轨：`video[]` 按顺序排布，保留源入出点与原声音量；`crop` / `focus` / `canvas.viewport` 不换算，片段按原画面铺满画布，裁切构图需在剪映里手调。
-  - 叠加图层轨：`overlays[]`（PNG 或 `.mov`/`.webm` 透明视频）按 `rect` 换算为剪映中心原点坐标与缩放并保留起止时间；`fade_in` / `fade_out` / `motion` 不导出。
+  - 视频主轨：`video[]` 按顺序排布，保留源入出点、变速与原声音量；读取 `canvas.viewport.fit`、`crop` 与 `focus` 换算剪映 `scale`/`transform`/`material.crop`，竖屏构图与 `render.py` 一致。
+  - 叠加图层与花字轨：`overlays[]`（PNG 或 `.mov`/`.webm` 透明视频）按 `rect` 换算中心原点坐标与缩放；带 `kinetic` 元数据的花字同步映射为原生可编辑文字轨；`fade_in` / `fade_out` / `motion` 不导出。
   - 独立音轨：原片保留音、旁白 `audio.narration[]`、配乐 `audio.bgm[]` 与音效 `audio.sfx[]` 分别独立成轨。
   - 音量闪避关键帧：用 `_audio.ducking_keyframes` 生成，与 `render.py` 的 `ducking_filters` 是同一条曲线。
   - 字幕轨：`subtitles[]` 逐条转为可编辑文本（正确处理 UTF-16 字符范围），统一白色字；`subtitle_style` 只取 `safe_y` 定垂直位置，不折行、不去行尾标点。

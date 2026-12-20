@@ -6,8 +6,8 @@
 
 | 层级 | 职责边界 |
 |---|---|
-| **核心本地工具（`video-recap`）** | 媒体探测（`probe.py`）、带时间戳抽帧拼图与局部裁切（`frames.py`）、本地优先字幕/语音转写（`transcribe.py`）、内容缓存与实测时长配音（`tts.py`）、多源帧精确渲染与响度处理（`render.py`）、7 项物理质检（`check.py`）。 |
-| **按需配套工具（`video-recap`）** | Remotion/PNG 包装与防撞音效（`packaging.py`）、剪映/CapCut 草稿导出（`export_jianying.py`）、旁白逐句配镜与长篇 `recap` 段展开（`plan.py`）。均通过 `timeline.json` 单向接入。 |
+| **核心本地工具（`video-recap`）** | 媒体探测与片型风险自检（`probe.py`）、带时间戳抽帧拼图与重取景预览（`frames.py`）、停顿分块与本地优先转写（`transcribe.py`）、内容缓存与实测时长配音（`tts.py`）、多源帧精确渲染与自动响度拉齐（`render.py`）、全维度双层质检与单文件看片页 `out/qa/report.html`（`check.py`）。 |
+| **按需配套工具（`video-recap`）** | 长篇逐句配镜（`plan.py`）、Demucs 原乐分离与能量守卫（`separate.py`）、频谱 BGM 卡点与副歌切段（`beats.py`）、多源去空隙与 J/L-Cut 反应镜（`tighten.py`）、VLM+ONNX 横转竖精修（`reframe.py`）、通用开源花字/Remotion 与防撞音效（`packaging.py`）、剪映/CapCut 含构图多轨草稿导出（`export_jianying.py`）。均通过 `timeline.json` 单向接入。 |
 | **按需拆片参考（`video-reference`）** | 对已有优秀成片做纯本地切点/响度测量与抽帧，由 Agent 整理脱敏的 `REFERENCE_NOTES.md`，仅作参考，不充当生产门禁。 |
 | **项目级配置与发布事务** | 具体剧目或频道的字体、BGM、SFX、包装主题、宣发标题文案（`PROMO.md`）以及多平台上传分发，全部留在用户自己的工作目录中。 |
 
@@ -24,7 +24,7 @@
    - **复核提示（`warn` → `ok: true` + 顶层 `review_hints[]`）——标出重点位置交由编导确认**：黑场过渡、长定格、响度偏低或静音段、切点音频提示（`narration_bed_audio_leak`、`edge_speech_truncation`）、双语重叠字幕或旁白重叠等视语境而定的情况，均附带精确时间戳写入 `review_hints[]`，便于抽帧或试听确认。
    - 每次运行原子覆写 `check.json`，不残留旧结果；**不引入主观审美打分、固定字速阈值或关键词正则拦截**。
 3. **成片观感复核**：
-   - `check.json` 全绿只说明文件技术规格正常，不代表叙事流畅、构图合适或配乐贴合。交付前需结合 `review_hints`、`frames.py` 成片拼图与原速试看完成终审。
+   - `check.json` 全绿只说明文件技术规格正常，不代表叙事流畅、构图合适或配乐贴合。交付前需结合 `review_hints`、`out/qa/report.html`（支持 `--compare` A/B 盲评）与原速试看完成终审。
 
 ## 远程调用与合规底线
 

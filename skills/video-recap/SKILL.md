@@ -51,7 +51,7 @@ description: General-purpose AI video editing and recap orchestrator across four
 |---|---|
 | `probe.py` | 探测、切点/静音、无声视觉活跃段与分片型自检：`probe.py <media>... [--format F] [--scenes] [--silence] [--transcript T] --out media/probe.json` |
 | `transcribe.py` | 本地优先字幕/ASR、自然停顿分块与视觉活跃段：`transcribe.py <media> [--probe P] [--digest media/digest.md] --out media/transcript.json` |
-| `frames.py` | 定向抽帧、镜头拼图与竖屏预览：`frames.py <video> (--at t1,t2 \| --shots P --window a:b \| --grid 4x4) [--aspect 3:4 --focus cx,cy] --out media/frames/` |
+| `frames.py` | 定向抽帧、镜头拼图与竖屏预览：`frames.py (<video> --at\|--shots\|--grid \| --timeline T) [--aspect 3:4 --focus cx,cy] --out media/frames/` |
 | `tts.py` | 合成旁白并实测时长（绝不挤压）：`tts.py --timeline timeline.json --out-dir media/vo [--engine fish --whole-article] --update-timeline --sync-subtitles` |
 | `render.py` | 成片渲染（CFR、`cover`/`contain`、图层、`-14 LUFS`/`-1.5 dBTP`、字幕、`--end-fade`）：`render.py timeline.json --out out/final.mp4 [--preview]` |
 | `check.py` | 物理体检、`review_hints` 与单文件看片页：`check.py out/final.mp4 --timeline timeline.json [--probe P] [--transcript sid=T] [--inspect-dir out/qa] [--compare prev.mp4] --out check.json` |

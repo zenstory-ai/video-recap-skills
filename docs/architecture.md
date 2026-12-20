@@ -24,8 +24,8 @@
 
 | 技能 | 层次 | 脚本与文档资产 | 职责 |
 |---|---|---|---|
-| `video-recap` | 核心内部模块（6） | `_common.py`、`_audio.py`、`_subtitles.py`、`_models.py`、`_vision.py`、`_qc_probes.py` | 媒体封装/原子 I/O、闪避与响度拉齐、SRT/ASS 字幕、SHA-256 开源模型缓存、YuNet 视觉与安全区、非阻断质检探针 |
-| `video-recap` | 核心本地 CLI（6） | `probe.py`、`frames.py`、`transcribe.py`、`tts.py`、`render.py`、`check.py` | 探测与分片型自检、定向抽帧与重取景预览、停顿分块与视觉活跃段、配音测时、渲染（含 J/L-Cut 与自动响度）、双层质检 |
+| `video-recap` | 核心内部模块（6） | `_common.py`、`_audio.py`、`_subtitles.py`、`_models.py`、`_vision.py`、`_qc_probes.py` | 媒体封装/原子 I/O、闪避与响度拉齐、双色 SRT/ASS 字幕、SHA-256 开源模型缓存、YuNet+YOLOX-s ONNX 视觉与安全区、非阻断质检探针与单文件看片页 |
+| `video-recap` | 核心本地 CLI（6） | `probe.py`、`frames.py`、`transcribe.py`、`tts.py`、`render.py`、`check.py` | 探测与分片型自检、定向抽帧与重取景预览、停顿分块与视觉活跃段、配音测时、渲染（含 J/L-Cut 与自动响度）、双层质检与 `report.html` A/B 对比 |
 | `video-recap` | 按需配套工具（7） | `plan.py`、`separate.py`、`beats.py`、`tighten.py`、`reframe.py`、`packaging.py`、`export_jianying.py` | 长篇逐句配镜、原乐分离与能量守卫、BGM 起段与重拍吸附、去空隙与反应插入镜、VLM+小模型横转竖、通用开源花字与防撞音效、剪映导出 |
 | `video-recap` | 片型与心法文档 | `references/playbooks/*.md`、`references/craft/*.md` | 四大片型独立工作流与验收尺子、跨片型公共剪辑心法 |
 | `video-reference` | 独立拆片技能（1） | `analyze_reference.py` | 本地实测前 3 秒爆点、压缩密度、删废话空隙、音频起伏、镜长切点与拼图 |

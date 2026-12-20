@@ -21,4 +21,4 @@
 
 1. 在 `timeline.json` 写 `recap` 段（支持 `focus`/`crop` 按整段或逐镜透传；默认换气约 0.32s、转折/换场 `"beat": "turn"` 约 0.48s；默认减速下限 0.90x，仅非开口空镜可用 `"slow": true` 放宽至 0.75x）。
 2. 按步执行支持断点续跑：`plan.py voice` → `tts.py --update-timeline` → `frames.py --shots` 定镜与 `focus` → `plan.py build --probe media/probe.json`（处理所有 `ERROR`/`HINT`）→ `render.py` / `check.py`。
-3. 验收：跑 `plan.py qa timeline.json --out qa` 抽 40 个正文小句 + 头尾 3 秒图（声画对上 ≥36 处，无切脸/暗脸/张嘴配旁白），另原速复看开头 3 分钟与随机 3 段原声前后 30 秒，并核对 `PROMO.md`。
+3. 验收：跑 `plan.py qa timeline.json --out qa` 抽 40 个正文小句，并用 `check.py out/final.mp4 --timeline timeline.json --probe media/probe.json --transcript ep1=... --inspect-dir out/qa` 查看单文件 `report.html`、5 点封面候选与 `review_hints`（声画对上 ≥36 处，无切脸/暗脸/张嘴配旁白），另原速复看开头 3 分钟与随机 3 段原声前后 30 秒，并核对 `PROMO.md`。

@@ -1,6 +1,6 @@
 # Multi-track timeline (`timeline.json` v3) + optional 剪映 export
 
-`timeline.json` (`schema_version: 3`) is the single backend-neutral machine contract shared by `render.py`, `check.py`, `packaging.py`, `plan.py`, and the standalone 剪映 / CapCut exporter `export_jianying.py`. `ffmpeg` (via `render.py`) remains the canonical renderer; `export_jianying.py` consumes the exact same `timeline.json` to emit an editable multi-track draft. All times are in seconds and volumes are linear gains, with zero editor-specific units.
+`timeline.json` (`schema_version: 3`) is the single backend-neutral machine contract shared by `render.py`, `check.py`, `plan.py`, `separate.py`, `beats.py`, `tighten.py`, `reframe.py`, `packaging.py`, and the standalone 剪映 / CapCut exporter `export_jianying.py`. `ffmpeg` (via `render.py`) remains the canonical renderer; `export_jianying.py` consumes the exact same `timeline.json` to emit an editable multi-track draft. All times are in seconds and volumes are linear gains, with zero editor-specific units.
 
 ## `timeline.json` schema v3
 
@@ -68,7 +68,7 @@ All top-level fields except `schema_version`, `canvas`, `sources`, and `video` a
 }
 ```
 
-- **`video[]`** — sequential source clips (`in` / `out` and `keep_windows` in source seconds). `video[].crop` uses source pixels; `canvas.viewport`, `overlays[].rect`, and `subtitle_style.safe_y` use normalized `[0.0, 1.0]` top-left canvas coordinates, while `video[].focus` `[cx, cy]` is the subject's normalized position inside the source (or post-`crop`) frame that `fit="cover"` centers (clamped to avoid black bars). `export_jianying.py` converts only `overlays[].rect` to JianYing's center-origin Y-up coordinates and uses `safe_y` for the subtitle track's vertical position; `crop`, `focus`, and `viewport` are not converted (base clips fill the canvas unframed in the draft). There are no `flash_guard` or `voice_over_bgm_db` fields: `check.py` flags clips shorter than 0.1 s as a `flash_sliver` review hint, and `plan.py` aligns original-dialogue edges to nearby source cuts so no stray frames of the neighbouring shot slip in.
+- **`video[]`** — sequential source clips (`in` / `out` and `keep_windows` in source seconds). `video[].crop` uses source pixels; `canvas.viewport`, `overlays[].rect`, and `subtitle_style.safe_y` use normalized `[0.0, 1.0]` top-left canvas coordinates, while `video[].focus` `[cx, cy]` is the subject's normalized position inside the source (or post-`crop`) frame that `fit="cover"` centers (clamped to avoid black bars). `export_jianying.py` converts both `video[]` framing (`viewport.fit`, `crop`, `focus` → JianYing `clip.scale`, `clip.transform`, `material.crop`) and `overlays[].rect` into JianYing's center-origin Y-up coordinates, maps `overlays[].kinetic` to editable text tracks, and uses `safe_y` for the subtitle track's vertical position. There are no `flash_guard` or `voice_over_bgm_db` fields: `check.py` flags clips shorter than 0.1 s as a `flash_sliver` review hint, and `plan.py` aligns original-dialogue edges to nearby source cuts so no stray frames of the neighbouring shot slip in.
 - **`audio.narration[]`** — synthesized TTS clips with measured `duration` (no speed-warping). Optional `spoken_text` feeds TTS while clean `text` feeds subtitles.
 - **`audio.bgm[]` & `audio.sfx[]`** — optional looped BGM and real-audio SFX tracks. BGM keeps a constant bed `gain` by default (only ducks if `mix.duck.bgm_under_narration` is explicitly set below `gain`). `render.py` builds ffmpeg `volume=` filters with `_audio.py::ducking_filters` and `export_jianying.py` emits volume keyframes with `_audio.py::ducking_keyframes`; both derive from the same coalesced narration windows, so the curve is identical.
 - **`overlays[]`** — static RGBA PNG plates (from `packaging.py apply`) or transparent animated video overlays (`.mov` ProRes 4444 / `.webm` VP9 from `packaging.py remotion-render`). `motion` is `none` or `slide_up`; there is no zoom/pan.
@@ -88,7 +88,7 @@ python3 skills/video-recap/scripts/export_jianying.py timeline.json --out-dir ou
 - all segment times converted to integer microseconds at one boundary;
 - narration, BGM, and SFX exported as separate audio tracks; base video clips and image/animated-video overlays exported as video tracks; subtitles exported as `type: subtitle` text tracks with UTF-16 character ranges;
 - native `KFTypeVolume` keyframes (from `_audio.py::ducking_keyframes`) and split BGM loops remain editable;
-- not exported: `video[].crop` / `focus` and `canvas.viewport` (base clips get an identity transform), overlay `fade_in` / `fade_out` / `motion`, and every `subtitle_style` field except `safe_y` (subtitles are plain white text with no line wrapping or trailing-punctuation stripping);
+- framing & kinetic export: `video[].crop` / `focus` and `canvas.viewport.fit` map to JianYing `clip.scale`, `clip.transform`, and `material.crop`; `overlays[].kinetic` maps to native editable text segments; not exported: overlay `fade_in` / `fade_out` / `motion`, and every `subtitle_style` field except `safe_y` (subtitles are plain white text with no line wrapping or trailing-punctuation stripping);
 - half-open interval allocation: adjacent segments reuse a track, while overlapping video/overlay/text material moves to a numbered sibling track (`flag: 0` on first track of each type, `flag: 2` on additional tracks).
 
 The upstream README's “verified with 剪映 v10.1.0” is an application smoke-test claim; embedded `5.9.5-beta1` is the upstream JSON template profile, not a claim that this project installs or emulates 剪映 5.9.5.
@@ -119,7 +119,7 @@ The adapter deep-copies the pinned MIT templates (`duo-video@ef4eb46`) before po
 ## Isolation and failure behavior
 
 - `export_jianying.py` is a strictly unidirectional leaf CLI: core primitives (`probe.py`, `frames.py`, `transcribe.py`, `tts.py`, `render.py`, `check.py`) never import it.
-- Pure Python 3.10+ stdlib + `ffprobe` only; zero third-party packages required.
+- `export_jianying.py` itself uses only Python 3.10+ stdlib + `ffprobe` (optional main dependencies in `pyproject.toml` are only needed by vision/audio tools such as `reframe.py`, `separate.py`, and `beats.py`).
 - Export failure never invalidates an already-rendered `render.py` MP4.
 - Source clips remain un-burned in the editable draft; `render.py`'s MP4 remains the authoritative final render.
 
