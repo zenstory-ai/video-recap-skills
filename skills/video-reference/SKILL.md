@@ -1,43 +1,49 @@
 ---
 name: video-reference
 user-invocable: true
-description: Analyze a finished reference video locally to extract craft signals (hook structure, compression density, pause trimming, audio/BGM rhythm, text emphasis) ahead of shot metrics, and distill reusable REFERENCE_NOTES.md aligned to the four editing playbooks. 按需拆解优秀成片：优先实测信息密度、前3秒爆点、删废话方式、声画节拍与文字强调，再看镜长切点，产出可对齐四大片型的脱敏参考笔记 REFERENCE_NOTES.md。
+description: Analyze one or more finished reference videos locally to extract hook 3s strips, layout/aspect, craft signals, and soft recap_hints style baselines, distilling reusable REFERENCE_NOTES.md + reference_metrics.json for downstream editing and QA comparison. 按需拆解单条或多条优秀成片：实测前3秒钩子细抽帧、画幅版式、信息密度、删废话节奏与声画起伏，输出脱敏 REFERENCE_NOTES.md 与可供下游消费及对照复盘的 reference_metrics.json 基线。
 ---
 
-# Video Reference — 成片节奏与手法拆解
+# Video Reference — 成片节奏与风格基线拆解
 
-本技能按需拆解一部**已完成的优秀成片**，用纯本地脚本提取内容节奏与声画信号、配合抽帧拼图，沉淀一份脱敏且可直接对齐四大片型（混剪 30–60s / 对白快剪 30–90s / 快节奏解说 1–2 分钟 / 长篇连续解说 15–40 分钟）的 `REFERENCE_NOTES.md`。
+本技能按需拆解**一条或多条同风格的优秀成片**，用纯本地脚本提取前 3 秒钩子细抽帧、画幅/黑边版式、内容节奏、声画信号与下游起点建议（`recap_hints`），沉淀脱敏且可直接对齐四大片型的 `REFERENCE_NOTES.md` 与 `reference_metrics.json`，供下游剪辑直接参考并在成片质检时做非阻断对照复盘。
 
 ## 1. 运行边界与本地声明
 
 - **全程 100% 本地运行**：仅使用 Python 3.10+ 标准库与 `ffmpeg` / `ffprobe`，绝不上传视频、音频或帧图。
-- **事实与方法分家**：具体角色名、剧情与台词只留本地观察草稿；交付的 `REFERENCE_NOTES.md` 只沉淀可迁移的剪辑、叙事、声画与文字强调方法及实测区间。
-- 只产出参考笔记，不充当生产门禁，也不把参考片的中位镜长或切点密度当作新素材的机械硬指标。
+- **事实与方法分家**：具体角色名、剧情与台词只留本地观察草稿；交付的 `REFERENCE_NOTES.md` 只沉淀可迁移的剪辑、叙事、画幅、声画与文字强调方法及实测区间。
+- **软起点而非硬门禁**：`recap_hints` 与多片基线区间只作下游开剪起点和成片对照参照，绝不充当硬性验收拦截。
 
 ## 2. 拆片步骤
 
-1. **运行本地测量与拼图**（路径相对于本技能目录）：
+1. **运行本地测量、前 3 秒细抽帧与拼图**（路径相对于本技能目录）：
 
 ```bash
-python3 scripts/analyze_reference.py <reference_video> --out-dir <out_dir> \
+# 单条参考片
+python3 scripts/analyze_reference.py <ref.mp4> --out-dir <out_dir> \
   [--srt <ref.srt>] [--source-duration <原片总秒数>] [--grid 4x4]
+
+# 多条同风格参考片（沉淀稳定中位数风格基线）
+python3 scripts/analyze_reference.py <ref1.mp4> <ref2.mp4> <ref3.mp4> --out-dir <out_dir> [--srt r1.srt --srt r2.srt]
+
+# 或直接聚合多份已有的 reference_metrics.json（纯离线）
+python3 scripts/analyze_reference.py --aggregate a/reference_metrics.json b/reference_metrics.json --out-dir <out_dir>
 ```
 
-产出 `<out_dir>/reference_metrics.json`（含顶层 `craft_signals`、`shots`、`audio`）与 `<out_dir>/contact_sheet.jpg`。
+产出 `<out_dir>/reference_metrics.json`（含 `layout`、`craft_signals`、`shots`、`audio`、`recap_hints`；多片模式另含 `ranges` 与 `references`）、`<out_dir>/hook_3s.jpg`（前 3 秒 6 格细抽帧）与 `<out_dir>/contact_sheet.jpg`（全片拼图）。
 
-2. **亲眼看拼图，按“内容先于刀速”顺序拆解**（务必把以下五项置于中位镜长和切点密度之前）：
-   - **信息密度与原片压缩比**：每秒成片推进多少原片有效剧情（结合 `source_compression_ratio` 与事件跨度），整轮过场与铺垫是如何跳过的。
-   - **前 3 秒爆点结构**：结合 `craft_signals.opening_3s`，看前 3 秒如何直接抛冲突/反差/结果（是否倒叙冷开场），有无慢热介绍腔。
-   - **删废话与去气口方式**：结合 `speech_density`（`median_gap_s`、`gaps_over_1s`），拆解对话空隙、寒暄废话和台词行被裁到了多狠，跨场如何靠因果或反应镜接顺。
-   - **声画配比与 BGM 节拍**：结合 `audio_rhythm`（`active_audio_share`、`energy_rise_points_s`、`lra_lu`），看原声/旁白/沉默如何分工、BGM 起段与副歌抬升是否踩在情绪或切点上。
-   - **文字强调密度与版式**：从 `contact_sheet.jpg` 观察动态短标题、重点词弹出、章节卡的出现频次、字数与避人脸/避字幕位置。
-   - **再看镜头统计佐证**：最后用 `shots.median_s`、`cuts_per_min`、`density_curve_10s_cpm` 解释“为何此处快切、此处留长镜”。
+2. **先看 `hook_3s.jpg` 与 `contact_sheet.jpg`，按“内容先于刀速”顺序拆解**：
+   - **前 3 秒爆点结构**：对照 `hook_3s.jpg` 与 `craft_signals.opening_3s`，看前 3 秒切了几刀、首镜景别、是否倒叙冷开场、花字何时弹出。
+   - **画幅与版式布局**：结合 `layout`（`aspect`、`framing_style`、`letterbox_bars`）与拼图，看参考片是满画幅还是带黑边/模糊背景，以及字幕与花字的屏幕纵坐标区。
+   - **信息密度与删废话方式**：结合 `source_compression_ratio` 与 `speech_density`（`chars_per_sec`、`median_gap_s`、`gaps_over_1s`），拆解对话空隙与过场被裁到多狠。
+   - **声画配比与配乐起伏**：结合 `audio_rhythm`（`active_audio_share`、`energy_rise_points_s`、`lra_lu`），看原声/旁白/沉默分工与副歌抬升时机。
+   - **最后看镜长统计佐证**：用 `shots.median_s`、`cuts_per_min`（多片时看 `ranges` 稳定区间）解释节奏起伏，不机械套用单值。
 
-3. **撰写对齐四大片型的 `REFERENCE_NOTES.md`**（`<out_dir>/REFERENCE_NOTES.md`）：
-   - **适配片型定位**：明确最接近哪类片型（`montage-short` / `dialogue-fastcut` / `commentary-short` / `long-form-recap`，可参考 `format_alignment_hints`）及可复用边界。
-   - **信息密度、前 3 秒爆点与结尾收束**：压缩尺度、钩子结构、删废话策略与停在兑现的收尾方式。
-   - **声画配比、BGM 节拍与文字强调**：原声/旁白交替节奏、配乐起段与重拍位置、动态文字强调密度与避让位。
-   - **成片实测画像**：画幅、时长、压缩比、语速/句间空隙、中位镜长、每分钟切点数与响度区间（仅作参照）。
-   - **迁移避坑清单**：换素材时哪些做法可照搬，哪些切点/镜长数据绝不能机械套用。
+3. **撰写对齐下游契约的 `REFERENCE_NOTES.md`**（`<out_dir>/REFERENCE_NOTES.md`）：
+   - **适配片型与画幅版式**：明确最贴近哪类片型（`montage-short` / `dialogue-fastcut` / `commentary-short` / `long-form-recap`）、目标画幅与字幕/花字安全区。
+   - **前 3 秒爆点、信息密度与结尾收束**：钩子结构、删废话策略与停在兑现的收尾方式。
+   - **声画配比、配乐节拍与文字强调**：原声/旁白交替节奏、配乐起段与重拍位置、动态文字强调频次与避让位。
+   - **下游剪辑起点建议（对照 `recap_hints`）**：汇总推荐片型、画幅、目标时长区间、`max_gap` / 语速 / 片尾淡出起点及可交付复盘的 `reference_metrics.json` 路径。
+   - **迁移避坑清单**：换素材时哪些做法可照搬，哪些数据绝不能机械套用。
 
 写完自查 `REFERENCE_NOTES.md`：不含原片角色名、具体台词摘抄或绝对时间码剧透。
