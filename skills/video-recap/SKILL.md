@@ -54,7 +54,7 @@ description: General-purpose AI video editing and recap orchestrator across four
 | `frames.py` | 定向抽帧、镜头拼图与竖屏 `cover` 预览：`frames.py <video> (--at t1,t2 \| --shots probe.json --window a:b \| --grid 4x4) [--aspect 3:4 --focus cx,cy] --out media/frames/` |
 | `tts.py` | 合成旁白并实测时长（绝不加速挤压）：`tts.py --timeline timeline.json --out-dir media/vo [--engine fish --whole-article] --update-timeline --sync-subtitles` |
 | `render.py` | 编译成片（CFR、`cover`/`contain`、图层、闪避、`-14 LUFS`/`-1.5 dBTP`、字幕、`--end-fade`）：`render.py timeline.json --out out/final.mp4 [--preview]` |
-| `check.py` | 物理体检与 `review_hints` 抽检：`check.py out/final.mp4 --timeline timeline.json [--inspect-dir out/qa] --out check.json` |
+| `check.py` | 物理体检与全维度 `review_hints`（闪帧/残镜/话没说完/切脸/张嘴/封面/`PROMO.md`）：`check.py out/final.mp4 --timeline timeline.json [--probe P] [--transcript T] [--inspect-dir out/qa] --out check.json` |
 | 配套工具 | `plan.py`（逐句配镜/`qa`/`script`）、`tighten.py`（去对白空隙与 J/L-Cut 反应镜）、`separate.py`（原乐分离与能量守卫）、`beats.py`（BGM 起段与重拍吸附）、`reframe.py`（VLM+小模型横转竖精修）、`packaging.py`（花字与音效）、`export_jianying.py`（剪映草稿） |
 
 ## 5. 远程调用与本地模型边界

@@ -1,6 +1,6 @@
 [project]
 name = "video-recap-skills"
-version = "0.10.0"
+version = "1.0.0"
 description = "Four-layer AI video editing and recap skills with atomic CLIs, local vision/audio primitives, and timeline.json v3."
 readme = "README.md"
 license = "MIT"

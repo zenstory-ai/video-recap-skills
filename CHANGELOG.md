@@ -10,6 +10,32 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-19
+
+**四层体系化架构正式版**：保持单一总编排入口（`skills/video-recap/SKILL.md`）与 `timeline.json` v3 统一契约，将原先杂糅的片型、剪辑心法、原子能力与质检彻底解耦为「极简拉片摸底 → 四大片型独立 Playbook 与公共心法 → 视听原子 CLI 与开箱即用主依赖 → 全维度双层质检闭环」四层体系，并同步升级 `video-reference` 拆片标准。
+
+### Added
+
+- **开箱即用主依赖与开源小模型缓存管理器（`pyproject.toml`、`_models.py`、`scripts/smoke_models.py`）**：在 `pyproject.toml` 正式声明 `[project]` 主依赖（`numpy`、`scipy`、`opencv-python-headless`、`onnxruntime`、`demucs`、`Pillow`）；`_models.py` 统一管理 OpenCV Zoo 轻量 Apache-2.0/MIT 开源 ONNX 权重（`yunet`、`mediapipe_pose`、`mediapipe_person`、`yolox_s`），首次按 SHA-256 原子下载校验落本机缓存目录（支持 `VIDEO_RECAP_MODEL_CACHE_DIR` 与镜像回退），大文件不提交进 git。
+- **第 1 层极简拉片能力（`transcribe.py`、`probe.py`）**：`transcribe.py` 新增自然停顿分块（`--pause-gap`、`--block-minutes`、`--digest`），按空档 ≥5 秒或每 2–3 分钟静音点输出易读文本块，并结合 `--probe` 标出 ≥10 秒无台词但镜头切点密集的 `visual_active_gaps`；`probe.py` 新增 `--transcript` 与按四大片型定制的 `--preflight --format <片型>` 风险自检。
+- **第 2 层四大片型独立 Playbook 与公共剪辑心法**：新增 `references/playbooks/`（`montage-short.md` 混剪 30–60s、`dialogue-fastcut.md` 原声对白快剪 30–90s、`commentary-short.md` 营销号快节奏解说 1–2 分钟、`long-form-recap.md` 长篇跨集连续解说 15–40 分钟）与 `references/craft/`（`pacing-and-story.md`、`framing-and-text.md`、`sound-and-music.md`），明确联网摸底防幻觉铁律（搜索仅用于认关系与找脉络，进片事件与台词必须以本片字幕和定向抽帧为准）。
+- **第 3 层视听原子能力（`separate.py`、`beats.py`、`tighten.py`、`reframe.py`、`_vision.py`、`packaging.py kinetic`）**：
+  - `separate.py`：基于 `demucs` 分离人声与原片 BGM，内置「对白能量守卫」在字幕句界局部补声，对两侧持续有声存在原唱残留风险的窗口不死锁出片并记入 `review_hints`。
+  - `beats.py`：分析歌曲能量包络识别高能起段与副歌抬升点，检测 BPM 与重拍网格并支持混剪 `beat_snap`（兼容剪映导出）。
+  - `tighten.py` + `timeline.json` J/L-Cut 扩展：自动挖掉对话间死空隙并锁定同机位画框/脸位静态对齐；`video[].audio_source`/`audio_in` 原生支持反应插入镜（1.8–3.0s）与声画错开，编译期自动拦冷开场误插、同人同机位跳切与源帧重叠，同步映射到 `render.py` 与 `export_jianying.py`；`_audio.py` 与 `render.py` 新增 `mix.auto_balance_voices` 自动拉齐旁白与原声响度。
+  - `reframe.py` + `frames.py --timeline`：VLM 定语义 + YuNet 双眼居中与轻量头肩检测做静态水平精修，防切半脸/后脑/手势、保护双人近景对称、无脸虚焦前景兜底、同机位与跨镜重返静态对齐，默认禁非必要硬推近与镜头内横移；`frames.py --timeline` 一键出全片重取景预览拼图。
+  - `packaging.py kinetic`：提供通用开源动态花字三类原语（`keyword_pop` 重点词高亮弹出、`emphasis` 情绪短强调词/短标题、`chapter_card` 章节卡），结合 `_vision.py` 人脸框与字幕安全区自动选位避让，并在 `export_jianying.py` 同步映射为原生可编辑文字轨。
+- **第 4 层全维度双层质检闭环（`check.py`、`_qc_probes.py`）**：补齐孤立短镜与 `A→X→A` 闪帧检测、结合 `--probe` 原生切点 ±3 帧残镜头检测、片尾说完即硬断与 `--transcript` 字幕整体偏移检测、分离后对白能量骤降透传、无声混剪/旁白底下张嘴说话特写与竖屏切半脸/空框/黑边抽检，以及 `cover_candidates.jpg` 封面候选与 `PROMO.md` 核对；仅物理损坏判 `fail`，其余输出带精确秒数与证据的结构化 `review_hints`。
+
+### Changed
+
+- **总编排入口瘦身与拆片对齐**：`skills/video-recap/SKILL.md` 收敛为四层总路由与契约说明；`skills/video-reference/SKILL.md` 与 `analyze_reference.py` 新增顶层 `craft_signals`（前 3 秒爆点、原片压缩比、删废话空隙统计、音频能量抬升与四大片型对齐提示），置于镜长切点统计之前。
+- **架构护栏与预算更新**：在 `.agents/notes/implemented/architecture/2026-12-19-v1-four-layer-architecture.md` 记录 v1.0 四层架构与预算调整，保持单脚本 ≤550 行、单参考 ≤2,500 字符、单 `SKILL.md` ≤4,300 字符的硬上限不变。
+
+### Removed
+
+- 移除原先杂糅的 `skills/video-recap/references/editorial-craft.md`、`long-form.md`、`long-form-script.md`，由 4 套 `references/playbooks/` 与 3 篇 `references/craft/` 取代。
+
 ## [0.10.0] - 2026-12-19
 
 **长篇精剪体验升级、开工风险预检与架构瘦身版本**：本次发布一方面补齐了开工前素材与环境风险自检、长篇剧本通读改稿与抽帧质检、恒定铺底 BGM 与自然换气、片尾平滑淡出、RTL 语种字幕以及剪映变速整帧对齐；另一方面为聚焦核心视频解说生产链路，**移除了审片台（`dashboard.py`）与跨项目素材库（`library.py`）**。
