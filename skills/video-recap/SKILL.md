@@ -30,6 +30,7 @@ description: AI video editing and recap with timeline.json v3, local tools and d
 
 项目工作目录 `<work_dir>/` 保持“单文档单归属”，不做重复 JSON 镜像，不设指纹锁：
 
+- `REFERENCE_NOTES.md` / `reference_metrics.json`（可选）：参考风格笔记与基线指标（起点建议，非门禁）。
 - `BRIEF.md`：片型、目标时长、画幅/构图、语言、音频策略与联网授权。
 - `MEDIA_NOTES.md`：极简纯 Markdown 拉片笔记（每集 10–20 行，单集与跨 10–40 集同格式）。
 - `EDIT_PLAN.md`：主线、前 3 秒钩子、选镜、声画配比与文字强调点（宣发写 `PROMO.md`）。
@@ -38,10 +39,10 @@ description: AI video editing and recap with timeline.json v3, local tools and d
 
 ## 3. 四层标准流程
 
-1. **开工前风险自检与需求确认（必做）**：先跑 `probe.py <media>... --preflight --format <片型>`，把 `preflight.risks`（缺字幕/ASR、缺高质量 TTS、缺 BGM、缺本地依赖或动效环境）及降级方案先告知用户，确认画幅、片型与联网授权后再动工，写入 `BRIEF.md`。
+1. **开工前风险自检与需求确认（必做）**：先跑 `probe.py <media>... --preflight [--format <片型>] [--reference reference_metrics.json]`；若工作区已有 `REFERENCE_NOTES.md` / `reference_metrics.json`，读取其 `recap_hints`（片型、画幅、时长与节奏起点）写入 `BRIEF.md`，再把 `preflight.risks` 及降级方案告知用户确认。
 2. **第 1 层 · 极简拉片摸底**：跑 `probe.py <media>... --scenes --silence --out media/probe.json` 与 `transcribe.py <media> --probe media/probe.json --digest media/digest.md --out media/transcript.json`，获得自然停顿分块字幕与“超过 10 秒无台词但切点密集”的视觉活跃段提示；若 `BRIEF.md` 允许联网，宿主可直接联网检索角色表、人物关系与高潮集数脉络，再结合本片字幕写成 `MEDIA_NOTES.md`；**仅对选中候选段**调 `frames.py` 定向抽图核实。**防幻觉铁律：搜索仅用于认关系与找脉络，凡进片事件、台词与因果必须以本片字幕和定向抽帧为准。**
 3. **便宜确认点 → 第 2–3 层编排执行**：读对应片型 Playbook 写 `EDIT_PLAN.md`（先与用户对齐钩子、主线与纯文字旁白稿，再跑 TTS/分离/渲染避免返工），产出 `timeline.json`；按需调用 `plan.py`、`tighten.py`、`separate.py`、`beats.py`、`reframe.py`、`tts.py`、`packaging.py`、`render.py`、`export_jianying.py`。
-4. **第 4 层 · 双层质检与实看交付**：对实际交付文件（含剪映复导）跑 `check.py out/final.mp4 --timeline timeline.json --probe media/probe.json --inspect-dir out/qa [--compare prev.mp4] --out check.json`。**自动质检只拦物理硬伤、不替代审美**。即使 `ok=true` 也读 `telemetry.cut_review`、`limitations`、`review_hints`，看 `out/qa/report.html` 的切点拼图和封面。按 `references/craft/pacing-and-story.md` 第 4 节辨别闪帧与残镜，确认后改时间线、重导并复看。多版用 `--compare` 盲评，核对 `PROMO.md`。
+4. **第 4 层 · 双层质检与实看交付**：对交付文件（含剪映复导）跑 `check.py out/final.mp4 --timeline timeline.json --probe media/probe.json --inspect-dir out/qa [--compare prev.mp4] [--reference reference_metrics.json] --out check.json`。**自动质检只拦物理硬伤、不替代审美**，即使 `ok=true` 也看 `cut_review`、`limitations`、`review_hints` 与 `report.html` 的切点拼图、封面及参考对照；按 `references/craft/pacing-and-story.md` 核查残镜并校对 `PROMO.md`。
 
 ## 4. 原子 CLI 工具箱
 

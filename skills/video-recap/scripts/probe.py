@@ -208,8 +208,20 @@ def preflight_report(
     bgm: str | Path | None = None,
     remotion_dir: str | Path | None = None,
     edit_format: str | None = None,
+    reference_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Inspect local setup and provided assets to surface quality/degradation risks before editing."""
+    ref_summary: dict[str, Any] | None = None
+    if reference_path and Path(reference_path).is_file():
+        try:
+            rdata = load_json(reference_path)
+            if isinstance(rdata, dict):
+                rhints = rdata.get("recap_hints") or {}
+                ref_summary = {"path": str(reference_path), "reference_count": int(rdata.get("reference_count") or 1), "mode": rdata.get("mode") or "single_reference", "recap_hints": rhints}
+                if not edit_format and rhints.get("recommended_playbook") in PLAYBOOK_FORMATS:
+                    edit_format = str(rhints["recommended_playbook"])
+        except (OSError, ValueError, TypeError):
+            ref_summary = None
     if edit_format is not None and edit_format not in PLAYBOOK_FORMATS:
         raise ValueError(f"Unsupported edit_format {edit_format!r}; expected one of {PLAYBOOK_FORMATS}")
     ffmpeg_ok, ffprobe_ok = bool(has_tool("ffmpeg")), bool(has_tool("ffprobe"))
@@ -290,6 +302,7 @@ def preflight_report(
             "packaging": {"node": node_ok, "npx": npx_ok, "npm": npm_ok, "remotion_cached": remotion_cached, "static_renderer": static_pkg, "best_mode": "remotion_ready" if (node_ok and npx_ok and remotion_cached) else ("remotion_cold_start" if (node_ok and npx_ok and npm_ok) else ("static" if static_pkg else "none"))},
         },
         "risks": risks,
+        **({"reference": ref_summary} if ref_summary else {}),
     }
 
 
@@ -298,6 +311,7 @@ def probe_sources(
     silence: bool = False, silence_db: float = -45.0, silence_min: float = 0.4,
     srt: str | Path | None = None, bgm: str | Path | None = None, remotion_dir: str | Path | None = None,
     edit_format: str | None = None, transcript_path: str | Path | None = None,
+    reference_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Probe one or more media files, attach optional cuts/silences/visual-active gaps, and run preflight."""
     transcript_segs: list[dict[str, Any]] | None = None
@@ -319,7 +333,7 @@ def probe_sources(
         rows.append(entry)
     return {
         "sources": rows,
-        "preflight": preflight_report(rows, srt=srt, bgm=bgm, remotion_dir=remotion_dir, edit_format=edit_format),
+        "preflight": preflight_report(rows, srt=srt, bgm=bgm, remotion_dir=remotion_dir, edit_format=edit_format, reference_path=reference_path),
     }
 
 
@@ -337,6 +351,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--silence-db", type=float, default=-45.0, help="Silence threshold in dB.")
     parser.add_argument("--silence-min", type=float, default=0.4, help="Minimum silence duration (s).")
     parser.add_argument("--transcript", help="Optional transcript JSON to pair with --scenes and flag dialogue-free visually active gaps.")
+    parser.add_argument("--reference", help="Optional reference_metrics.json to load soft format/canvas/pacing starting hints into preflight.")
     parser.add_argument("--out", help="Optional output JSON path (prints to stdout if omitted).")
     args = parser.parse_args(argv)
     if not args.media and not args.preflight:
@@ -345,7 +360,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.media, scenes=args.scenes, scene_threshold=args.scene_threshold,
         silence=args.silence, silence_db=args.silence_db, silence_min=args.silence_min,
         srt=args.srt, bgm=args.bgm, remotion_dir=args.remotion_dir,
-        edit_format=args.edit_format, transcript_path=args.transcript,
+        edit_format=args.edit_format, transcript_path=args.transcript, reference_path=args.reference,
     )
     if args.out:
         save_json(args.out, payload)

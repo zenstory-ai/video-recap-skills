@@ -14,7 +14,7 @@
 - **每个 skill 自包含**：`skills/<name>/scripts/` 只 import 本技能的模块，源码与 markdown 不出现兄弟 skill 的路径；`video-recap` 内核心模块严禁反向导入 7 支配套叶工具，叶工具之间互不导入，统一以 `timeline.json` 与工作区文件交接。
 - **硬性防膨胀预算（`tests/orchestrator/test_test_suite_architecture.py` 守）**：
   - 技能散文按字符计：单份 `SKILL.md <= 4,300` 字符、单份 `references/**/*.md <= 2,500` 字符、全仓 `skills/**/*.md <= 26,000` 字符。
-  - 运行时 Python 预算：单文件 `<= 550` 行、全仓 `skills/*/scripts/**/*.py <= 9,200` 行、单技能 `<= 20` 个 `.py` 文件、环境变量总数 `<= 25` 个、skill 内 import 图无环。
+  - 运行时 Python 预算：单文件 `<= 550` 行、全仓 `skills/*/scripts/**/*.py <= 9,500` 行、单技能 `<= 20` 个 `.py` 文件、环境变量总数 `<= 25` 个、skill 内 import 图无环。
   - **禁止静默膨胀**：超过预算必须先删等量内容，或在同次提交中显式提高预算常量并附 `.agents/notes/` 实测失败证据说明理由。
 - **开箱即用主依赖 + 标准库可降级**：`pyproject.toml` 声明视觉/音频主依赖（`numpy`/`scipy`/`opencv-python-headless`/`onnxruntime`/`demucs`/`Pillow` 等），核心模块在 import 时须仅用标准库且可无重依赖降级运行；最低 Python 3.10，CI 用 3.12；所有文本 I/O 必须显式指定 `encoding="utf-8"`。
 - **判断归 Agent，双层质检归脚本**：创意、题材、节奏与文案审美由 Agent 把关；`check.py` 仅对确定性物理损坏判 `fail`，其余声画/构图/封面/抖动/字幕等语境问题输出至 `review_hints` 与单文件 `out/qa/report.html`，严禁引入主观品味/字速/关键词正则阻断门禁或 `{size, mtime_ns}` 清单锁。

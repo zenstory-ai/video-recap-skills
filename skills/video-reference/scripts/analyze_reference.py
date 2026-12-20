@@ -14,9 +14,12 @@ import re
 import subprocess
 from pathlib import Path
 
+from _baseline import aggregate_reference_metrics, build_recap_hints, probe_layout
+
 __all__ = [
-    "analyze_reference", "build_craft_signals", "detect_cuts", "main", "parse_ebur128",
-    "parse_scdet", "parse_silences", "parse_srt_cues", "probe_video", "render_contact_sheet", "shot_stats",
+    "aggregate_reference_metrics", "analyze_reference", "analyze_reference_batch", "build_craft_signals",
+    "detect_cuts", "main", "parse_ebur128", "parse_scdet", "parse_silences", "parse_srt_cues",
+    "probe_video", "render_contact_sheet", "render_hook_strip", "shot_stats",
 ]
 
 DEFAULT_HARD_SCORE, DEFAULT_SOFT_SCORE = 10.0, 4.0
@@ -327,6 +330,26 @@ def render_contact_sheet(
     return {"path": str(out), "grid": f"{cols}x{rows}", "tile_times_s": times}
 
 
+def render_hook_strip(
+    video: str | Path, out_path: str | Path, *,
+    duration: float, window_s: float = 3.0, frames: int = 6, cell_width: int = 240,
+) -> dict:
+    """Render a 6-frame strip across the opening 3 seconds so hook cuts and text overlays are legible."""
+    span = max(0.3, min(float(window_s), float(duration or window_s)))
+    count = max(2, int(frames))
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    times = [round(min(max(0.0, (i + 0.5) * span / count), max(0.0, duration - 0.04)), 2) for i in range(count)]
+    vf = f"trim=0:{span:.3f},setpts=PTS-STARTPTS,fps={count / span:.6f},scale={cell_width}:-2,tile={count}x1"
+    result = _run([
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-i", str(video), "-vf", vf, "-frames:v", "1", str(out),
+    ])
+    if result.returncode != 0 or not out.is_file():
+        raise RuntimeError(f"Hook strip render failed: {result.stderr.strip()[-400:]}")
+    return {"path": str(out), "window_s": round(span, 2), "frames": count, "tile_times_s": times}
+
+
 def _atomic_write_json(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
@@ -368,19 +391,57 @@ def analyze_reference(
         active_audio_share=active_share, cues=cues, source_duration_s=source_duration_s,
     )
 
+    layout = probe_layout(video, source["width"], source["height"], duration)
     out_root = Path(out_dir)
     sheet = None if no_sheet else render_contact_sheet(
         video, out_root / "contact_sheet.jpg", duration=duration, cols=cols, rows=rows,
     )
+    hook_strip = None if no_sheet else render_hook_strip(
+        video, out_root / "hook_3s.jpg", duration=duration,
+    )
+    audio_block = {"loudness": loudness, "silences": silences, "active_audio_share": active_share}
+    recap_hints = build_recap_hints(
+        duration_s=duration, layout=layout, craft_signals=craft_signals, shots=shots, audio=audio_block,
+    )
     payload = {
-        "schema_version": 1, "source": source,
+        "schema_version": 2, "mode": "single_reference", "reference_count": 1, "source": source,
+        "layout": layout,
         "craft_signals": craft_signals,
         "shots": shots,
-        "audio": {"loudness": loudness, "silences": silences, "active_audio_share": active_share},
+        "audio": audio_block,
+        "recap_hints": recap_hints,
+        "hook_strip": hook_strip,
         "contact_sheet": sheet,
     }
     _atomic_write_json(out_root / "reference_metrics.json", payload)
     return payload
+
+
+def analyze_reference_batch(
+    videos: list[str | Path], out_dir: str | Path, *,
+    hard: float = DEFAULT_HARD_SCORE, soft: float = DEFAULT_SOFT_SCORE,
+    cols: int = 4, rows: int = 4, no_sheet: bool = False,
+    srts: list[str | Path] | None = None, source_duration_s: float | None = None,
+) -> dict:
+    """Analyze 1 reference video directly, or 2+ videos into per-ref folders + a merged style baseline."""
+    if len(videos) == 1:
+        srt = srts[0] if srts else None
+        return analyze_reference(
+            videos[0], out_dir, hard=hard, soft=soft, cols=cols, rows=rows,
+            no_sheet=no_sheet, srt=srt, source_duration_s=source_duration_s,
+        )
+    out_root = Path(out_dir)
+    items = []
+    for idx, vid in enumerate(videos, start=1):
+        srt = srts[idx - 1] if srts and idx - 1 < len(srts) else None
+        items.append(analyze_reference(
+            vid, out_root / "refs" / f"ref_{idx:02d}",
+            hard=hard, soft=soft, cols=cols, rows=rows, no_sheet=no_sheet,
+            srt=srt, source_duration_s=source_duration_s,
+        ))
+    merged = aggregate_reference_metrics(items)
+    _atomic_write_json(out_root / "reference_metrics.json", merged)
+    return merged
 
 
 def _parse_grid(raw: str) -> tuple[int, int]:
@@ -391,25 +452,33 @@ def _parse_grid(raw: str) -> tuple[int, int]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Analyze a finished reference video locally.")
-    parser.add_argument("video", help="Path to the finished reference video.")
-    parser.add_argument("--out-dir", required=True, help="Output directory for metrics and contact sheet.")
-    parser.add_argument("--srt", help="Optional subtitle file (.srt/.vtt) of the reference video to measure speech/pause density.")
+    parser = argparse.ArgumentParser(description="Analyze 1+ finished reference videos locally into craft signals & style baseline.")
+    parser.add_argument("videos", nargs="*", help="One or more finished reference video paths.")
+    parser.add_argument("--aggregate", nargs="+", help="Aggregate existing reference_metrics.json files into a style baseline without re-running ffmpeg.")
+    parser.add_argument("--out-dir", required=True, help="Output directory for metrics, hook_3s.jpg, and contact_sheet.jpg.")
+    parser.add_argument("--srt", action="append", default=[], help="Optional subtitle file(s) (.srt/.vtt) aligned by order to videos.")
     parser.add_argument("--source-duration", type=float, help="Optional original source duration (s) to compute compression ratio.")
     parser.add_argument("--hard", type=float, default=DEFAULT_HARD_SCORE, help="Hard scdet threshold.")
     parser.add_argument("--soft", type=float, default=DEFAULT_SOFT_SCORE, help="Isolated soft scdet threshold.")
     parser.add_argument("--grid", type=_parse_grid, default=(4, 4), help="Contact sheet CxR grid.")
-    parser.add_argument("--no-sheet", action="store_true", help="Skip contact sheet rendering.")
+    parser.add_argument("--no-sheet", action="store_true", help="Skip contact sheet and hook strip rendering.")
     args = parser.parse_args(argv)
     cols, rows = args.grid
-    payload = analyze_reference(
-        args.video, args.out_dir, hard=args.hard, soft=args.soft, cols=cols, rows=rows,
-        no_sheet=args.no_sheet, srt=args.srt, source_duration_s=args.source_duration,
-    )
+    if args.aggregate:
+        items = [json.loads(Path(p).read_text(encoding="utf-8")) for p in args.aggregate]
+        payload = aggregate_reference_metrics(items)
+        _atomic_write_json(Path(args.out_dir) / "reference_metrics.json", payload)
+    elif args.videos:
+        payload = analyze_reference_batch(
+            args.videos, args.out_dir, hard=args.hard, soft=args.soft, cols=cols, rows=rows,
+            no_sheet=args.no_sheet, srts=args.srt or None, source_duration_s=args.source_duration,
+        )
+    else:
+        parser.error("Provide at least one video path or --aggregate metrics JSON paths.")
     shots = payload["shots"]
     print(
-        f"Analyzed {payload['source']['duration_s']:.1f}s: {len(shots['cuts'])} cuts "
-        f"({shots['cuts_per_min']} cuts/min), median shot {shots['median_s']}s -> "
+        f"Analyzed {payload.get('reference_count', 1)} ref(s) ({payload['source']['duration_s']:.1f}s): "
+        f"{shots.get('cuts_per_min')} cuts/min, median shot {shots.get('median_s')}s -> "
         f"{Path(args.out_dir) / 'reference_metrics.json'}"
     )
     return 0

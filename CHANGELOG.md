@@ -12,6 +12,7 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- **参考拆片与解说生产产物契约闭环（`analyze_reference.py`、`_baseline.py`、`probe.py`、`check.py`）**：`video-reference` 新增前 3 秒 6 格细抽帧（`hook_3s.jpg`）、画幅与黑边版式检测（`layout`）、下游软起点建议（`recap_hints`）以及多条参考片批量拆解/`--aggregate` 中位数风格基线；`video-recap` 的 `SKILL.md`、`probe.py --reference` 与 `check.py --reference` 正式消费 `REFERENCE_NOTES.md` 和 `reference_metrics.json`，并在 `out/qa/report.html` 展示非阻断的「成片 vs 参考基线对照」表与参考拼图。
 - `check.py` 逐帧扫描实际成片，在切点复核页标出短暂插镜、提前或延后切换，提供时间码、逐帧拼图和返修建议。四种片型共用同一套复看流程，提示不改变技术验收结果。
 
 ### Fixed

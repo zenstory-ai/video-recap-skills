@@ -162,6 +162,45 @@ def test_v1_1_dual_color_subs_dehaze_qc_source_crop_cover_4d_and_ab_report(tmp_p
     assert "盲评模式" in html_txt and "vidPrev" in html_txt and "demo" in html_txt
 
 
+def test_reference_contract_preflight_and_nonblocking_report_comparison(tmp_path: Path):
+    import probe
+
+    ref_dir = tmp_path / "ref"
+    ref_dir.mkdir()
+    hook_jpg = ref_dir / "hook_3s.jpg"
+    hook_jpg.write_bytes(b"\xff\xd8\xff\xd9")
+    ref_json = ref_dir / "reference_metrics.json"
+    ref_json.write_text(json.dumps({
+        "schema_version": 2, "mode": "multi_reference_baseline", "reference_count": 3,
+        "source": {"duration_s": 60.0, "width": 1080, "height": 1440},
+        "layout": {"aspect": {"label": "3:4"}, "suggested_canvas": {"width": 1080, "height": 1440, "fit": "cover"}},
+        "craft_signals": {"opening_3s": {"cuts_in_3s": 2}, "pacing_profile": {"speech_density": {"chars_per_sec": 5.0, "median_gap_s": 0.25}}},
+        "shots": {"median_s": 1.8, "cuts_per_min": 28.0},
+        "audio": {"loudness": {"integrated_lufs": -14.0, "lra_lu": 6.0}},
+        "recap_hints": {"recommended_playbook": "commentary-short", "suggested_canvas": {"width": 1080, "height": 1440, "fit": "cover"}, "suggested_max_gap_s": 0.28, "suggested_tts_speed": 1.05},
+        "ranges": {"duration_s": [50.0, 75.0], "median_shot_s": [1.5, 2.2], "cuts_per_min": [22.0, 34.0]},
+        "hook_strip": {"path": str(hook_jpg)},
+    }), encoding="utf-8")
+
+    # 1) probe.preflight_report loads reference_metrics.json and adopts recommended_playbook when edit_format omitted.
+    pf = probe.preflight_report([], reference_path=ref_json)
+    assert pf["edit_format"] == "commentary-short"
+    assert pf["reference"]["reference_count"] == 3 and pf["reference"]["recap_hints"]["suggested_tts_speed"] == 1.05
+
+    # 2) compare_with_reference + build_qa_report_html render non-blocking comparison table & embed reference hook strip.
+    spans = [{"timeline_start": 0.0, "timeline_end": 1.4, "duration": 1.4}, {"timeline_start": 1.4, "timeline_end": 4.0, "duration": 2.6}]
+    tl = {"subtitles": [{"start": 0.2, "end": 1.5, "text": "前三秒高能开场"}, {"start": 1.8, "end": 3.5, "text": "反转直接拉满"}]}
+    cmp_rep = _qc_probes.compare_with_reference(ref_json, info={"width": 1080, "height": 1440}, dur=4.0, spans=spans, timeline=tl, loud={"integrated": -14.2})
+    assert cmp_rep and cmp_rep["reference_count"] == 3 and len(cmp_rep["rows"]) == 7
+    assert "reference_hook_3s" in cmp_rep["reference_sheets"]
+    vid = tmp_path / "final.mp4"
+    vid.write_bytes(b"fake")
+    qa_dir = tmp_path / "qa"
+    r_html = Path(_qc_probes.build_qa_report_html({"ok": True, "checks": {}, "review_hints": [], "telemetry": {"reference_comparison": cmp_rep}}, vid, qa_dir))
+    htxt = r_html.read_text(encoding="utf-8")
+    assert "成片 vs 参考基线对照" in htxt and "reference_hook_3s" in htxt and "commentary-short" in htxt
+
+
 def test_rendered_runs_cover_unplanned_and_early_cuts_without_flagging_normal_motion():
     from _vision import short_visual_runs
 

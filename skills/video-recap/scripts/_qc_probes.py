@@ -6,6 +6,7 @@ import html
 import json
 import math
 import os
+import re
 import subprocess
 from collections import Counter
 from pathlib import Path
@@ -16,14 +17,9 @@ from _common import canvas_cover_aspect, has_tool, load_json, parse_fps, resolve
 from _vision import detect_faces_bgr_with_status, extract_bgr_frame
 
 __all__ = [
-    "build_qa_report_html",
-    "check_cover_candidates",
-    "parse_transcript_specs",
-    "probe_border_bars",
-    "probe_flash_and_residual",
-    "probe_motion_and_luma",
-    "probe_portrait_and_mouth",
-    "probe_speech_tail_and_offset",
+    "build_qa_report_html", "check_cover_candidates", "compare_with_reference",
+    "parse_transcript_specs", "probe_border_bars", "probe_flash_and_residual",
+    "probe_motion_and_luma", "probe_portrait_and_mouth", "probe_speech_tail_and_offset",
 ]
 
 
@@ -44,10 +40,7 @@ def _cuts_by_source(probe_path: str | Path | None, timeline: dict[str, Any]) -> 
     return matched
 
 
-def parse_transcript_specs(
-    transcript_spec: str | Path | Sequence[str | Path] | None,
-    timeline: dict[str, Any] | None = None,
-) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+def parse_transcript_specs(transcript_spec: str | Path | Sequence[str | Path] | None, timeline: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
     """Parse single or repeatable (`path` or `sid=path`) transcript arguments into default + per-source maps."""
     if not transcript_spec:
         return [], {}
@@ -76,14 +69,7 @@ def parse_transcript_specs(
     return default_segs, by_source
 
 
-def probe_flash_and_residual(
-    spans: Sequence[dict[str, Any]],
-    timeline: dict[str, Any],
-    *,
-    probe_path: str | Path | None = None,
-    residual_frames: int = 3,
-    limitations: list[str] | None = None,
-) -> list[dict[str, Any]]:
+def probe_flash_and_residual(spans: Sequence[dict[str, Any]], timeline: dict[str, Any], *, probe_path: str | Path | None = None, residual_frames: int = 3, limitations: list[str] | None = None) -> list[dict[str, Any]]:
     """Detect isolated short clips, A->X->A flash anomalies, and +/-3 frame residual native cut bleeds."""
     hints: list[dict[str, Any]] = []
     fps = float(parse_fps((timeline.get("canvas") or {}).get("fps")))
@@ -122,16 +108,7 @@ def probe_flash_and_residual(
     return hints
 
 
-def probe_speech_tail_and_offset(
-    media: Path,
-    dur: float,
-    timeline: dict[str, Any] | None,
-    spans: Sequence[dict[str, Any]],
-    *,
-    base_dir: Path | None = None,
-    transcript_path: str | Path | Sequence[str | Path] | None = None,
-    separate_report: str | Path | None = None,
-) -> list[dict[str, Any]]:
+def probe_speech_tail_and_offset(media: Path, dur: float, timeline: dict[str, Any] | None, spans: Sequence[dict[str, Any]], *, base_dir: Path | None = None, transcript_path: str | Path | Sequence[str | Path] | None = None, separate_report: str | Path | None = None) -> list[dict[str, Any]]:
     """Flag abrupt end-of-video speech cutoff, per-source subtitle shift/bleed, and separation drops."""
     hints: list[dict[str, Any]] = []
     if media.is_file() and dur >= 0.5 and float((timeline or {}).get("end_fade_s") or 0.0) <= 0.0:
@@ -139,11 +116,7 @@ def probe_speech_tail_and_offset(
         if tail_rms:
             tail_db = 20.0 * math.log10(max(math.sqrt(sum(v * v for v in tail_rms) / len(tail_rms)), 1e-9) / 32768.0)
             if tail_db > -20.0:
-                hints.append({
-                    "check": "audio_health", "code": "outro_abrupt_speech_cut",
-                    "at_s": round(max(0.0, dur - 0.12), 3), "tail_dbfs": round(tail_db, 1),
-                    "detail": f"final 140ms audio ends loudly at {tail_db:.1f} dBFS (possible abrupt speech cut at outro)",
-                })
+                hints.append({"check": "audio_health", "code": "outro_abrupt_speech_cut", "at_s": round(max(0.0, dur - 0.12), 3), "tail_dbfs": round(tail_db, 1), "detail": f"final 140ms audio ends loudly at {tail_db:.1f} dBFS (possible abrupt speech cut at outro)"})
 
     if transcript_path and timeline and spans:
         default_segs, by_src_segs = parse_transcript_specs(transcript_path, timeline)
@@ -233,18 +206,7 @@ def _face_luma_sharpness(frame_bgr: Any, bbox: Sequence[float]) -> tuple[float |
     return round(float(gray.mean()), 1), round(float(cv2.Laplacian(gray, cv2.CV_64F).var()), 1)
 
 
-def probe_portrait_and_mouth(
-    media: Path,
-    dur: float,
-    timeline: dict[str, Any] | None,
-    spans: Sequence[dict[str, Any]],
-    *,
-    base_dir: Path | None = None,
-    transcript_path: str | Path | Sequence[str | Path] | None = None,
-    allow_download: bool = True,
-    face_detector: Callable[[Path, float], list[dict[str, Any]]] | None = None,
-    limitations: list[str] | None = None,
-) -> list[dict[str, Any]]:
+def probe_portrait_and_mouth(media: Path, dur: float, timeline: dict[str, Any] | None, spans: Sequence[dict[str, Any]], *, base_dir: Path | None = None, transcript_path: str | Path | Sequence[str | Path] | None = None, allow_download: bool = True, face_detector: Callable[[Path, float], list[dict[str, Any]]] | None = None, limitations: list[str] | None = None) -> list[dict[str, Any]]:
     """Spot-check portrait frames for half-cut faces, source-vs-output cropped-out faces & dual-frame talking mouths."""
     if not timeline or not spans or dur <= 0:
         return []
@@ -279,11 +241,7 @@ def probe_portrait_and_mouth(
             for f in faces:
                 bx, by, bw, bh = (float(v) for v in f["bbox"])
                 if bw * bh >= 0.015 and (bx <= 0.015 or (bx + bw) >= 0.985 or by <= 0.01):
-                    hints.append({
-                        "check": "visual_health", "code": "cut_half_face",
-                        "clip_id": sp["id"], "at_s": mid_t, "bbox": f["bbox"],
-                        "detail": f"clip {sp['id']} at {mid_t:.2f}s has a face touching the frame edge (possible cut face)",
-                    })
+                    hints.append({"check": "visual_health", "code": "cut_half_face", "clip_id": sp["id"], "at_s": mid_t, "bbox": f["bbox"], "detail": f"clip {sp['id']} at {mid_t:.2f}s has a face touching the frame edge (possible cut face)"})
                 muted = str(sp["clip"].get("audio", "keep")).lower() == "mute"
                 under_narr = any(a <= mid_t <= b for a, b in narrs)
                 tr_segs = by_src_segs.get(str(sp["source"]), default_segs if not by_src_segs else [])
@@ -304,12 +262,7 @@ def probe_portrait_and_mouth(
                     elif not mouth_active and face_detector is not None:
                         mouth_active = float(f.get("mouth_width_ratio", 0.0)) >= 0.36
                     if mouth_active:
-                        hints.append({
-                            "check": "visual_health", "code": "talking_face_under_muted_or_narration",
-                            "clip_id": sp["id"], "at_s": mid_t, "bbox": f["bbox"],
-                            **({"mouth_diff": mouth_diff} if mouth_diff is not None else {}),
-                            "detail": f"clip {sp['id']} at {mid_t:.2f}s shows a prominent talking close-up under muted/narration track（注：若为哭喊、痛呼或震惊等非说话张嘴特写可豁免）",
-                        })
+                        hints.append({"check": "visual_health", "code": "talking_face_under_muted_or_narration", "clip_id": sp["id"], "at_s": mid_t, "bbox": f["bbox"], **({"mouth_diff": mouth_diff} if mouth_diff is not None else {}), "detail": f"clip {sp['id']} at {mid_t:.2f}s shows a prominent talking close-up under muted/narration track（注：若为哭喊、痛呼或震惊等非说话张嘴特写可豁免）"})
                         break
         elif is_portrait and sp["clip"].get("focus") is not None:
             spath = resolve_source(timeline, str(sp["source"]), base_dir)
@@ -318,20 +271,12 @@ def probe_portrait_and_mouth(
                 src_faces, _ = _detect_with_frame(spath, src_mid)
             clear_src = [sf for sf in src_faces if float(sf.get("score", 1.0)) >= 0.6 and float(sf["bbox"][2]) * float(sf["bbox"][3]) >= 0.008]
             if clear_src:
-                hints.append({
-                    "check": "visual_health", "code": "portrait_cropped_out_face",
-                    "clip_id": sp["id"], "at_s": mid_t, "source_face_bbox": clear_src[0]["bbox"],
-                    "detail": f"clip {sp['id']} at {mid_t:.2f}s has a clear face in source but none after portrait crop (possible reframing miss)",
-                })
+                hints.append({"check": "visual_health", "code": "portrait_cropped_out_face", "clip_id": sp["id"], "at_s": mid_t, "source_face_bbox": clear_src[0]["bbox"], "detail": f"clip {sp['id']} at {mid_t:.2f}s has a clear face in source but none after portrait crop (possible reframing miss)"})
             elif not spath.is_file():
                 empty_face_clips.append(str(sp["id"]))
 
     if is_portrait and any_face_seen and empty_face_clips:
-        hints.append({
-            "check": "visual_health", "code": "empty_face_frame",
-            "clip_ids": empty_face_clips[:6],
-            "detail": f"{len(empty_face_clips)} focused portrait clip(s) had no detected face at midpoint; verify framing",
-        })
+        hints.append({"check": "visual_health", "code": "empty_face_frame", "clip_ids": empty_face_clips[:6], "detail": f"{len(empty_face_clips)} focused portrait clip(s) had no detected face at midpoint; verify framing"})
     for mw in sorted(model_warns):
         msg = f"Vision QC probe degraded ({mw}); face/mouth checks skipped or partial."
         if msg not in lim:
@@ -339,14 +284,7 @@ def probe_portrait_and_mouth(
     return hints
 
 
-def check_cover_candidates(
-    media: Path,
-    dur: float,
-    *,
-    allow_download: bool = True,
-    face_detector: Callable[[Path, float], list[dict[str, Any]]] | None = None,
-    limitations: list[str] | None = None,
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+def check_cover_candidates(media: Path, dur: float, *, allow_download: bool = True, face_detector: Callable[[Path, float], list[dict[str, Any]]] | None = None, limitations: list[str] | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Evaluate 5 candidate cover timestamps on centering, crop safety, brightness, sharpness & face size."""
     if dur <= 0:
         return {"candidates": [], "recommended_s": None}, []
@@ -379,17 +317,8 @@ def check_cover_candidates(
         bright_ok = True if luma is None else (55.0 <= luma <= 225.0)
         sharp_ok = True if sharp is None else (sharp >= 35.0)
         size_ok = area >= 0.025
-        sc = (
-            (1.0 if centered else 0.35) * (1.0 if uncropped else 0.35)
-            * (1.0 if bright_ok else 0.45) * (1.0 if sharp_ok else 0.45)
-            * (1.0 if size_ok else 0.55) * min(1.0, area * 12.0)
-        )
-        cands.append({
-            "at_s": t, "has_face": True, "centered": centered, "uncropped": uncropped,
-            "bright_ok": bright_ok, "sharp_ok": sharp_ok, "size_ok": size_ok,
-            "face_area": round(area, 4), "luma": luma, "sharpness": sharp,
-            "score": round(sc, 3), "bbox": top["bbox"],
-        })
+        sc = (1.0 if centered else 0.35) * (1.0 if uncropped else 0.35) * (1.0 if bright_ok else 0.45) * (1.0 if sharp_ok else 0.45) * (1.0 if size_ok else 0.55) * min(1.0, area * 12.0)
+        cands.append({"at_s": t, "has_face": True, "centered": centered, "uncropped": uncropped, "bright_ok": bright_ok, "sharp_ok": sharp_ok, "size_ok": size_ok, "face_area": round(area, 4), "luma": luma, "sharpness": sharp, "score": round(sc, 3), "bbox": top["bbox"]})
 
     for mw in sorted(model_warns):
         msg = f"Cover quality probe degraded ({mw})."
@@ -410,10 +339,7 @@ def check_cover_candidates(
             issues.append(f"face too small (area={best.get('face_area')})")
         if issues:
             code = "cover_candidate_offcenter_or_cropped" if ("off-center or edge-cropped" in issues) else "cover_candidate_low_quality"
-            hints.append({
-                "check": "visual_health", "code": code, "at_s": best["at_s"],
-                "detail": f"best cover candidate at {best['at_s']:.2f}s has {', '.join(issues)}",
-            })
+            hints.append({"check": "visual_health", "code": code, "at_s": best["at_s"], "detail": f"best cover candidate at {best['at_s']:.2f}s has {', '.join(issues)}"})
     return {"candidates": cands, "recommended_s": best["at_s"] if (best and best["score"] > 0) else None}, hints
 
 
@@ -437,10 +363,7 @@ def probe_motion_and_luma(media: Path, dur: float, spans: Sequence[dict[str, Any
         g0 = cv2.resize(cv2.cvtColor(fr0, cv2.COLOR_BGR2GRAY), (96, 96)).astype(np.float32)
         cur_luma = float(g0.mean())
         if prev_luma is not None and abs(cur_luma - prev_luma) >= 58.0:
-            hints.append({
-                "check": "visual_health", "code": "luma_jump", "clip_id": sp["id"], "at_s": round(sp["timeline_start"], 3),
-                "detail": f"abrupt exposure jump at {sp['timeline_start']:.2f}s ({prev_luma:.0f} -> {cur_luma:.0f} luma)",
-            })
+            hints.append({"check": "visual_health", "code": "luma_jump", "clip_id": sp["id"], "at_s": round(sp["timeline_start"], 3), "detail": f"abrupt exposure jump at {sp['timeline_start']:.2f}s ({prev_luma:.0f} -> {cur_luma:.0f} luma)"})
         prev_luma = cur_luma
         if sp["duration"] >= 0.45:
             fr1 = extract_bgr_frame(media, round(min(dur - 0.04, t0 + 0.12), 3))
@@ -449,21 +372,86 @@ def probe_motion_and_luma(media: Path, dur: float, spans: Sequence[dict[str, Any
                 (dx, dy), resp = cv2.phaseCorrelate(g0, g1)
                 shift_mag = math.hypot(float(dx), float(dy))
                 if resp >= 0.22 and shift_mag >= 14.0:
-                    hints.append({
-                        "check": "visual_health", "code": "shaky_or_whip_pan", "clip_id": sp["id"], "at_s": t0,
-                        "shift_px": round(shift_mag, 1),
-                        "detail": f"clip {sp['id']} at {t0:.2f}s shows heavy handheld shake / whip-pan (shift={shift_mag:.1f}px/120ms)",
-                    })
+                    hints.append({"check": "visual_health", "code": "shaky_or_whip_pan", "clip_id": sp["id"], "at_s": t0, "shift_px": round(shift_mag, 1), "detail": f"clip {sp['id']} at {t0:.2f}s shows heavy handheld shake / whip-pan (shift={shift_mag:.1f}px/120ms)"})
     return hints
 
 
-def build_qa_report_html(
-    report: dict[str, Any],
-    media: Path,
-    inspect_dir: Path,
+def compare_with_reference(
+    ref_path: str | Path,
     *,
-    compare_media: str | Path | None = None,
-) -> str:
+    info: dict[str, Any] | None,
+    dur: float,
+    spans: Sequence[dict[str, Any]],
+    timeline: dict[str, Any] | None,
+    loud: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Build a non-blocking side-by-side rhythm/layout comparison against reference_metrics.json (v1 or v2)."""
+    rp = Path(ref_path)
+    if not rp.is_file():
+        return None
+    ref = load_json(rp)
+    if not isinstance(ref, dict):
+        return None
+    r_src, r_shots, r_audio = ref.get("source") or {}, ref.get("shots") or {}, ref.get("audio") or {}
+    r_craft, r_hints = ref.get("craft_signals") or {}, ref.get("recap_hints") or {}
+    r_ranges = ref.get("ranges") or {}
+    r_loud = r_audio.get("loudness") or {}
+    r_speech = (r_craft.get("pacing_profile") or {}).get("speech_density") or {}
+    w, h = int((info or {}).get("width") or 0), int((info or {}).get("height") or 0)
+    out_aspect = f"{w}x{h}" if w and h else "unknown"
+    ref_aspect = ((ref.get("layout") or {}).get("aspect") or {}).get("label") or (
+        f"{r_src.get('width')}x{r_src.get('height')}" if r_src.get("width") else "unknown"
+    )
+    out_cuts = [round(float(sp["timeline_end"]), 3) for sp in spans[:-1]]
+    out_open_3s = sum(1 for c in out_cuts if c <= 3.0)
+    out_durs = sorted(float(sp["duration"]) for sp in spans)
+    out_med = round(out_durs[len(out_durs) // 2], 2) if out_durs else None
+    out_cpm = round(len(out_cuts) * 60.0 / dur, 1) if dur > 0 and spans else None
+    subs = sorted([s for s in ((timeline or {}).get("subtitles") or ()) if str(s.get("text") or "").strip()], key=lambda s: float(s["start"]))
+    out_cps = round(sum(len(re.sub(r"\s+", "", str(s["text"]))) for s in subs) / dur, 2) if subs and dur > 0 else None
+    gaps = sorted(max(0.0, float(b["start"]) - float(a["end"])) for a, b in zip(subs, subs[1:]))
+    out_gap = round(gaps[len(gaps) // 2], 3) if gaps else None
+
+    def _fmt_ref(val: Any, rng: Any, unit: str = "") -> str:
+        if val is None:
+            return "-"
+        base = f"{val}{unit}"
+        return f"{base} ({rng[0]}–{rng[1]}{unit})" if isinstance(rng, list) and len(rng) == 2 else base
+
+    rows = [
+        {"metric": "画幅 / Aspect", "output": out_aspect, "reference": ref_aspect, "note": str((r_hints.get("suggested_canvas") or {}).get("fit") or "")},
+        {"metric": "成片时长 / Duration", "output": f"{dur:.1f}s", "reference": _fmt_ref(r_src.get("duration_s"), r_ranges.get("duration_s"), "s"), "note": f"推荐片型: {r_hints.get('recommended_playbook') or '-'}"},
+        {"metric": "前3秒切镜 / Hook cuts (3s)", "output": str(out_open_3s) if spans else "-", "reference": _fmt_ref((r_craft.get("opening_3s") or {}).get("cuts_in_3s"), r_ranges.get("hook_cuts_3s")), "note": "首段爆点节奏参照"},
+        {"metric": "中位镜长 / Median shot", "output": f"{out_med}s" if out_med is not None else "-", "reference": _fmt_ref(r_shots.get("median_s"), r_ranges.get("median_shot_s"), "s"), "note": "仅供对照，非硬门禁"},
+        {"metric": "切点密度 / Cuts per min", "output": str(out_cpm) if out_cpm is not None else "-", "reference": _fmt_ref(r_shots.get("cuts_per_min"), r_ranges.get("cuts_per_min")), "note": ""},
+        {"metric": "语速 / Speech chars/s", "output": str(out_cps) if out_cps is not None else "-", "reference": str(r_speech.get("chars_per_sec")) if r_speech.get("chars_per_sec") is not None else "-", "note": f"中位句间空隙: {out_gap}s vs {r_speech.get('median_gap_s')}s" if (out_gap is not None or r_speech.get("median_gap_s") is not None) else ""},
+        {"metric": "响度 / Loudness", "output": f"{loud['integrated']:.1f} LUFS" if loud and loud.get("integrated") is not None else "-", "reference": f"{r_loud['integrated_lufs']} LUFS (LRA {r_loud.get('lra_lu')})" if r_loud.get("integrated_lufs") is not None else "-", "note": ""},
+    ]
+    ref_sheets: dict[str, str] = {}
+    for label, cand in (
+        ("reference_hook_3s", (ref.get("hook_strip") or {}).get("path") or (rp.parent / "hook_3s.jpg")),
+        ("reference_contact_sheet", (ref.get("contact_sheet") or {}).get("path") or (rp.parent / "contact_sheet.jpg")),
+    ):
+        cp = Path(str(cand))
+        if not cp.is_absolute():
+            cp = (rp.parent / cp).resolve() if (rp.parent / cp).is_file() else cp
+        if cp.is_file():
+            ref_sheets[label] = str(cp)
+    for idx, hs in enumerate((ref.get("hook_sheets") or ())[:3], start=1):
+        hp = Path(str(hs))
+        if hp.is_file() and f"reference_hook_3s_{idx}" not in ref_sheets:
+            ref_sheets[f"reference_hook_3s_{idx}"] = str(hp)
+    return {
+        "reference_path": str(rp),
+        "reference_count": int(ref.get("reference_count") or 1),
+        "mode": ref.get("mode") or "single_reference",
+        "rows": rows,
+        "recap_hints": r_hints,
+        "reference_sheets": ref_sheets,
+    }
+
+
+def build_qa_report_html(report: dict[str, Any], media: Path, inspect_dir: Path, *, compare_media: str | Path | None = None) -> str:
     """Write a zero-dependency local single-file QA review HTML page with seekable review_hints & A/B compare."""
     inspect_dir.mkdir(parents=True, exist_ok=True)
     out_html = inspect_dir / "report.html"
@@ -473,12 +461,18 @@ def build_qa_report_html(
     checks = report.get("checks") or {}
     hints = report.get("review_hints") or []
     lims = report.get("limitations") or []
-    sheets = (report.get("telemetry") or {}).get("inspect_sheets") or {}
+    sheets = dict((report.get("telemetry") or {}).get("inspect_sheets") or {})
+    ref_cmp = (report.get("telemetry") or {}).get("reference_comparison") or {}
+    sheets.update(ref_cmp.get("reference_sheets") or {})
     sheet_cards = []
     for name, spath in sheets.items():
         if spath and Path(spath).is_file():
             rimg = os.path.relpath(Path(spath).resolve(), inspect_dir.resolve()).replace("\\", "/")
             sheet_cards.append(f'<div class="card"><h3>{html.escape(name)}</h3><img src="{html.escape(rimg)}" alt="{html.escape(name)}"/></div>')
+    ref_html = ""
+    if ref_cmp.get("rows"):
+        rrows = "".join(f'<tr><td>{html.escape(str(r["metric"]))}</td><td>{html.escape(str(r["output"]))}</td><td>{html.escape(str(r["reference"]))}</td><td>{html.escape(str(r.get("note") or ""))}</td></tr>' for r in ref_cmp["rows"])
+        ref_html = f'<h2>成片 vs 参考基线对照（{ref_cmp.get("reference_count", 1)} 条参考 · 非阻断）</h2><table><thead><tr><th>指标</th><th>当前成片</th><th>参考基线</th><th>说明</th></tr></thead><tbody>{rrows}</tbody></table>'
 
     check_rows = "".join(
         f'<tr><td>{html.escape(k)}</td><td class="st-{html.escape(str(v.get("status")))}">{html.escape(str(v.get("status")))}</td><td>{html.escape(str(v.get("detail") or ""))}</td></tr>'
@@ -516,7 +510,7 @@ button:hover{{background:#344663}}table{{width:100%;border-collapse:collapse;mar
 <h1>QA Report: {html.escape(media.name)} <span class="st-{status}">({label})</span></h1>
 <h2>切点复核</h2><p>已扫描 {review.get('frames_scanned', 0)} 帧 · 成片候选 {review.get('candidate_count', 0)} 处 · 时间线提示 {review.get('source_warnings', 0)} 条。橙框标出需复核的画面，技术检查通过仍可能有残镜。</p>
 <button id="rate">切换到 0.25× 慢放</button>{compare_block}{lim_html}
-<h2>Checks</h2><table><thead><tr><th>Check</th><th>Status</th><th>Detail</th></tr></thead><tbody>{check_rows}</tbody></table>
+<h2>Checks</h2><table><thead><tr><th>Check</th><th>Status</th><th>Detail</th></tr></thead><tbody>{check_rows}</tbody></table>{ref_html}
 <h2>Review Hints ({len(hints)})</h2><div id="hints" class="hints"></div>
 <h2>QA Contact Sheets</h2><div class="sheets">{''.join(sheet_cards)}</div>
 <script>

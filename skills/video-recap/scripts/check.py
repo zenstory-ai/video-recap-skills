@@ -19,8 +19,8 @@ from typing import Any, Sequence
 from _audio import measure_loudness
 from _common import canvas_cover_aspect, has_tool, load_json, parse_fps, probe_media, resolve_source, run_cmd, save_json, timeline_video_spans
 from _qc_probes import (
-    build_qa_report_html, check_cover_candidates, probe_border_bars, probe_flash_and_residual,
-    probe_motion_and_luma, probe_portrait_and_mouth, probe_speech_tail_and_offset,
+    build_qa_report_html, check_cover_candidates, compare_with_reference, probe_border_bars,
+    probe_flash_and_residual, probe_motion_and_luma, probe_portrait_and_mouth, probe_speech_tail_and_offset,
 )
 from _subtitles import wrap_subtitle_text
 from _vision import cut_sheet, scan_frame_changes
@@ -296,9 +296,8 @@ def check_media(
     probe_path: str | Path | None = None,
     transcript_path: str | Path | Sequence[str | Path] | None = None,
     separate_report: str | Path | None = None,
-    allow_download: bool = True,
-    compare_media: str | Path | None = None,
-    face_detector=None,
+    allow_download: bool = True, compare_media: str | Path | None = None,
+    reference_path: str | Path | None = None, face_detector=None,
 ) -> dict[str, Any]:
     """Run all 7 physical-only checks and return check.json v1 payload."""
     media = Path(media_path)
@@ -370,6 +369,7 @@ def check_media(
         sync_issues.append(f"actual={dur:.3f}s vs timeline={expected_dur:.3f}s")
     checks["av_sync"] = _entry("fail" if sync_issues else "pass", "; ".join(sync_issues) if sync_issues else f"v={dur:.3f}s" + (f" timeline={expected_dur:.3f}s" if expected_dur else ""), {"duration_s": dur, "expected_duration_s": expected_dur})
 
+    loud: dict[str, Any] | None = None
     # 5. audio_health
     expect_audio = bool((info or {}).get("has_audio"))
     if timeline:
@@ -489,11 +489,21 @@ def check_media(
         review_hints.extend(promo_hints)
         if promo_hints and checks["subtitle_and_timing"]["status"] == "pass":
             checks["subtitle_and_timing"] = _entry("warn", f"{len(promo_hints)} PROMO.md alignment hint(s)")
+    r_path = Path(reference_path) if reference_path else (base_dir / "reference_metrics.json" if base_dir and (base_dir / "reference_metrics.json").is_file() else None)
+    if r_path:
+        ref_cmp = compare_with_reference(r_path, info=info, dur=dur, spans=spans, timeline=timeline, loud=loud)
+        if ref_cmp:
+            telemetry["reference_comparison"] = ref_cmp
     if inspect_dir and info and info.get("has_video"):
         cov_ts = [c["at_s"] for c in (cover_rep.get("candidates") or ())]
         telemetry["inspect_sheets"] = _build_inspect_sheets(media, dur, timeline, Path(inspect_dir), cover_ts=cov_ts)
 
     result = {"schema_version": 1, "media": str(media), "timeline": str(timeline_path) if timeline_path else None, "ok": all(row["status"] != "fail" for row in checks.values()), "checks": checks, "review_hints": review_hints, "telemetry": telemetry, "limitations": limitations}
+    r_path = Path(reference_path) if reference_path else (base_dir / "reference_metrics.json" if base_dir and (base_dir / "reference_metrics.json").is_file() else None)
+    if r_path:
+        ref_cmp = compare_with_reference(r_path, info=info, dur=dur, spans=spans, timeline=timeline, loud=loud)
+        if ref_cmp:
+            telemetry["reference_comparison"] = ref_cmp
     if inspect_dir and info and info.get("has_video"):
         telemetry["report_html"] = build_qa_report_html(result, media, Path(inspect_dir), compare_media=compare_media)
     return result
@@ -509,6 +519,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--promo", help="Optional PROMO.md path to check quotes/timestamps against timeline (defaults to PROMO.md next to --timeline).")
     parser.add_argument("--inspect-dir", help="Optional directory to dump QA sheets and single-file report.html.")
     parser.add_argument("--compare", help="Optional previous render MP4 path to enable side-by-side A/B blind review in report.html.")
+    parser.add_argument("--reference", help="Optional reference_metrics.json path for non-blocking output-vs-reference comparison in check.json and report.html.")
     parser.add_argument("--no-download", action="store_true", help="Do not download missing ONNX model weights during vision QC probes.")
     parser.add_argument("--out", help="Output check.json path (prints to stdout if omitted).")
     args = parser.parse_args(argv)
@@ -516,7 +527,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     report = check_media(
         args.media, timeline=tl, timeline_path=args.timeline, promo_path=args.promo,
         inspect_dir=args.inspect_dir, probe_path=args.probe, transcript_path=args.transcript or None,
-        separate_report=args.separate_report, allow_download=not args.no_download, compare_media=args.compare,
+        separate_report=args.separate_report, allow_download=not args.no_download,
+        compare_media=args.compare, reference_path=args.reference,
     )
     save_json(args.out, report) if args.out else sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     cut = report["telemetry"].get("cut_review")

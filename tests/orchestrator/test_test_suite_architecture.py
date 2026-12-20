@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # Hard anti-bloat guardrails (raise explicitly with an .agents/notes/ rationale if needed).
 MAX_SCRIPT_MODULE_LINES = 550
-SKILL_TOTAL_PY_LOC_BUDGET = 9200  # See 2026-12-20-cut-review.md (rendered cut review).
+SKILL_TOTAL_PY_LOC_BUDGET = 9500  # See 2026-12-20-reference-recap-bridge.md (reference baseline + QA comparison).
 MAX_PY_FILES_PER_SKILL = 20
 SKILL_MD_CHAR_BUDGET = 4300  # 2026-11-25 raised for the long-form entry points, same note
 REFERENCE_CHAR_BUDGET = 2500
@@ -291,17 +291,21 @@ def test_public_entrypoints_have_no_private_compatibility_surface():
 
 def test_no_production_scripts_mechanically_consume_reference_outputs():
     recap_scripts = ROOT / "skills" / "video-recap" / "scripts"
-    forbidden = ("production_reference.json", "reference_metrics.json", "REFERENCE_NOTES.md")
+    # Advisory preflight hints (probe.py) and non-blocking QA comparison (check.py / _qc_probes.py)
+    # may read reference_metrics.json; see 2026-12-20-reference-recap-bridge.md.
+    # Cutting, TTS, packaging, and rendering scripts must NEVER bind reference outputs mechanically.
+    advisory_ok = {"probe.py", "check.py", "_qc_probes.py"}
     offenders = []
     for path in sorted(recap_scripts.rglob("*.py")):
         if "__pycache__" in path.parts:
             continue
         text = path.read_text(encoding="utf-8")
+        forbidden = ("production_reference.json",) if path.name in advisory_ok else ("production_reference.json", "reference_metrics.json", "REFERENCE_NOTES.md")
         hits = [name for name in forbidden if name in text]
         if hits:
             offenders.append((str(path.relative_to(ROOT)), hits))
     assert not offenders, (
-        "Reference outputs are prose-only inspiration for the Agent, never mechanical inputs: "
+        "Cutting/rendering scripts must never mechanically consume reference outputs (only advisory probe/check comparison is allowed): "
         f"{offenders}"
     )
 
