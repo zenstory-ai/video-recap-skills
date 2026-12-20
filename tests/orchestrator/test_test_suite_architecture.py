@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # Hard anti-bloat guardrails (raise explicitly with an .agents/notes/ rationale if needed).
 MAX_SCRIPT_MODULE_LINES = 550
-SKILL_TOTAL_PY_LOC_BUDGET = 8800  # 2026-12-19 v1.0 Milestone 5 (+_qc_probes.py); see .agents/notes/implemented/architecture/2026-12-19-v1-four-layer-architecture.md
+SKILL_TOTAL_PY_LOC_BUDGET = 9000  # See 2026-12-20-jianying-native-export.md (native export regressions).
 MAX_PY_FILES_PER_SKILL = 20
 SKILL_MD_CHAR_BUDGET = 4300  # 2026-11-25 raised for the long-form entry points, same note
 REFERENCE_CHAR_BUDGET = 2500
@@ -19,7 +19,7 @@ CORE_MODULES = frozenset({
     "_common", "_audio", "_subtitles", "_models", "_vision", "_qc_probes",
 })
 CORE_CLI_MODULES = frozenset({"probe", "frames", "transcribe", "tts", "render", "check"})
-COMPANION_MODULES = frozenset({"export_jianying", "packaging", "plan", "separate", "beats", "tighten", "reframe"})
+COMPANION_MODULES = frozenset({"export_jianying", "_jy_media", "packaging", "plan", "separate", "beats", "tighten", "reframe"})
 
 PUBLIC_ENTRYPOINTS = (
     "skills/video-recap/scripts/probe.py",
@@ -185,6 +185,8 @@ def test_core_and_companion_isolation_is_strictly_unidirectional():
                 violations.append(f"core {mod}.py must not import companion(s) {bad}")
         if mod in COMPANION_MODULES:
             bad_peers = sorted(imported & (COMPANION_MODULES - {mod}))
+            if mod == "export_jianying" and "_jy_media" in bad_peers:
+                bad_peers.remove("_jy_media")  # Private to the exporter.
             bad_clis = sorted(imported & CORE_CLI_MODULES)
             if bad_peers:
                 violations.append(f"companion {mod}.py must not import peer companion(s) {bad_peers}")
