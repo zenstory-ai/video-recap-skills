@@ -10,7 +10,7 @@
 
 ## 2. 结构与节拍编排
 
-按选定 BGM 的能量段落决定全片骨架，用 `beats.py <bgm> --out media/beats.json --snap-timeline timeline.json --apply-hook-start` **避开平淡前奏并把切点吸附到重拍**：
+按选定 BGM 的能量段落决定全片骨架，用 `beats.py <bgm> --out media/beats.json --snap-timeline timeline.json --probe media/probe.json --apply-hook-start [--apply-chorus-lift]` **避开平淡前奏、防跨原生切点并把切点吸附到重拍/副歌**：
 
 1. **钩子 / 起势（0–4s）**：高能动作或强情绪结果帧直入，紧跟强节拍起段。
 2. **前因 / 蓄力（4–18s）**：跨场或跨集抽取同一条清晰情绪线或人物关系线（如“从信任到背叛”“从隐忍到反击”），镜头时长 1.5–2.5s，逐步收短。

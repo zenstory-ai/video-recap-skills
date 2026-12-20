@@ -5,7 +5,7 @@
 `scripts/` modules, so each test group runs in its own subprocess instead of
 collecting across groups in one process.
 
-Works on macOS, Linux, and Windows (the bash equivalent is scripts/test.sh).
+Works on macOS, Linux, and Windows.
 
 Usage: python scripts/test.py            # run every skill group
        python scripts/test.py core       # run one or more named groups
@@ -69,7 +69,7 @@ def _require_pytest():
     print(
         f"pytest is not installed for this interpreter ({sys.executable}).\n"
         f"  Install it:  {sys.executable} -m pip install pytest\n"
-        "  Or run the suite with an interpreter that has it (PYTHON=... scripts/test.sh).",
+        "  Or run the suite with an interpreter that has it (e.g. .venv/bin/python scripts/test.py).",
         file=sys.stderr,
     )
     return False

@@ -1,38 +1,33 @@
-# 竖横屏视觉包装与音效规范
+# 通用开源动态花字、Remotion 包装与音效规范
 
 视觉包装与音效由数据驱动，所有运行时布局写入 `timeline.json`（`canvas`、`overlays[]`、`audio.sfx[]`、`subtitle_style`），供 `render.py` 渲染并由 `export_jianying.py` 导出。宣发标题与封面选帧写在 `PROMO.md`，不与渲染配置混用。
 
-## 1. Remotion 原创动态包装（推荐路线）
+## 1. 通用开源动态花字原语（`kinetic`，默认主路径）
+
+严格限定为通用开源原语（通用开源字体 + 避人脸/避底栏字幕/避原片台标热区自动定位，不做任何商业平台专属包装模板）：
+
+```bash
+python3 scripts/packaging.py kinetic timeline.json --items kinetic.json \
+  [--plates-dir media/plates] [--font-file font.ttf] [--out timeline.json]
+```
+
+- `kind` 支持三类：`keyword_pop`（重点词高亮弹出）、`emphasis`（情绪短强调词/动态短标题）、`chapter_card`（章节标题卡/信息标签）；`kinetic.json` 条目支持可选 `avoid_rects` 避开原片烧字，并默认避让画面四角 5% 台标热区。
+- 自动调用 `_vision.py` 检测人脸框并读取 `subtitle_style.safe_y` 选位，写入 `overlays[].kinetic`（含安全 `rect`、文案、配色与起止时间），`render.py` 直接叠加，`export_jianying.py` 同步映射为原生可编辑文字轨。
+
+## 2. Remotion 动态叠加与静图兜底（按需）
 
 需本机可用 `node`/`npx`（本地无头渲染，联网说明见 `references/remote-services.md`）：
 
 ```bash
 python3 scripts/packaging.py remotion-init timeline.json --out-dir media/remotion \
-  --theme drama-recap --title "纯中文剧名或看点" [--kicker "极简副标"] \
-  [--cards cards.json] [--callouts callouts.json]
+  [--theme drama-recap] [--title "中文片名或主看点"] [--kicker "极简副标"] [--cards cards.json]
 
 python3 scripts/packaging.py remotion-render media/remotion --timeline timeline.json \
   [--out-video media/plates/remotion_overlay.mov] [--codec prores|vp9] [--out timeline.json]
 ```
 
-产出的透明视频以 `id: "remotion_packaging"` 写入 `overlays[]`，`render.py` 直接带 Alpha 叠加，`export_jianying.py` 同步导出为视频轨。
-
-- **把 `src/PackagingOverlay.tsx` 当作可定制画布，按影片气质微调**：`remotion-init` 生成的是排版起点，可按影片风格（悬疑冷调、甜宠暖金、喜剧明快、纪录片克制）直接调整配色、字重搭配与入场节奏，发挥 Remotion 的缓动、遮罩揭幕与矢量线条优势，避免套用厚重黑底框或固定样式。
-- **剧集解说默认起点（`drama-recap` 主题）**：`1080×1440`（3:4）满画幅 `fit="cover"` + 逐镜头 `focus` 裁切（避免将宽屏剧留在 9:16 大黑边里），内置上下压暗渐变（`scrim`），采用现代简约**双层无衬线片头**（粗体主标 + 28px 暖金短线 + 简洁白字副标，`show_progress_bar: false`，无多余竖线与角标）。
-  - `kind: "huazi"`：无底框**上下双层错落动效排版**（前句细白轻入 + 后句暖金渐变放大配柔和阴影，无多余装饰符号与底框），每处 **4–8 字无行尾标点**，用于补充潜台词或反差，停留 3.0–4.5s、全片分散 3–5 处，置于左上避开人脸与字幕。
-  - `kind: "reaction"`：无底框粗描边反应花字（2–7 字口语吐槽/震惊），后置半拍不抢包袱。
-- **泛知识/人物故事**：可选 `portrait-cinema`、`portrait-stage`、`landscape-editorial` 的半透明磨砂 `chapter`/`quote`/`scene` 卡片与 `callouts`。
-
-## 2. 通用开源动态花字原语（`kinetic`）与静态兜底
-
-严格限定为通用开源原语（通用开源字体 + 避人脸/避底栏字幕安全区自动定位，不做任何商业平台专属模板）：
-
-```bash
-python3 scripts/packaging.py kinetic timeline.json --items kinetic.json [--font-file font.ttf] [--out timeline.json]
-```
-
-- `kind` 支持三类：`keyword_pop`（重点词高亮弹出）、`emphasis`（情绪短强调词/动态短标题）、`chapter_card`（章节标题卡/信息标签）；自动读取小模型人脸框与 `subtitle_style.safe_y` 选位避让，写入 `overlays[]` 淡入淡出+轻动效，并在 `export_jianying.py` 同步映射为可编辑文字轨。
-- 整套静图兜底：`packaging.py apply timeline.json --theme portrait-stage --title "主标题" [--cards cards.json] [--callouts callouts.json] [--out timeline.json]`。
+- `remotion-init` 自动读取 `timeline.json` 中由 `packaging.py kinetic` 写入的 `overlays[].kinetic` 透传至 `PackagingOverlay.tsx` 渲染流畅动效，产出透明视频以 `id: "remotion_packaging"` 写入 `overlays[]`；无 Node 环境时保留 `kinetic` 静态 PNG 或用 `packaging.py apply` 纯离线兜底。
+- 可按影片气质直接微调 `src/PackagingOverlay.tsx` 的配色、字重与缓动；片头与章节卡片保持克制，不叠厚重黑底框。
 
 ## 3. 真实素材音效与防撞人声
 
@@ -42,4 +37,4 @@ python3 scripts/packaging.py kinetic timeline.json --items kinetic.json [--font-
 python3 scripts/packaging.py place-sfx timeline.json --sfx sfx.json --out timeline.json
 ```
 
-`place-sfx` 自动避开 `audio.narration` 与 `video[].keep_windows`；完成后用 `frames.py` 抽帧核对排版与主体人脸无遮挡。
+`place-sfx` 自动避开 `audio.narration` 与 `video[].keep_windows`；完成后用 `frames.py` 抽帧或 `check.py --inspect-dir` 的 `report.html` 核对排版与主体人脸无遮挡。

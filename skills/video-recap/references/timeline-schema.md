@@ -25,4 +25,4 @@
 
 - `in/out`/`keep_windows`/`audio_in` 为源秒数，余为成片秒数；`audio_source`/`audio_in` 支持分离人声与 J/L-Cut 反应镜（`role: "reaction_insert"`）；`locked: true` 防覆盖；`color.dehaze_luma`（0–0.35）仅校亮度不动色相。
 - `focus` 为源（或 `crop` 后）归一化坐标，`cover` 居中并导出剪映 `scale`/`transform`/`crop`；`overlays[].kinetic` 供 PNG/剪映/Remotion 共用；混排旁白/原声默认暖黄/白双色，ASS 兼容 RTL 与多语断行。
-- `check.json` 含 7 键、`review_hints` 与 `limitations`；`--inspect-dir` 产出 `report.html`（`--compare` A/B 盲评）。
+- `check.json` 含 `ok`、物理体检 `checks`、`review_hints` 与 `limitations`；`--inspect-dir` 产出 `report.html`（`--compare` A/B 盲评）。

@@ -11,7 +11,7 @@ https://github.com/user-attachments/assets/f3c2df0c-6869-4f5b-8f4c-cce70b58b667
 ## 用现在的流程做同类片子
 
 - 工作区约定、原子 CLI 与制作流程见 [`skills/video-recap/SKILL.md`](../../skills/video-recap/SKILL.md)。
-- 短片的选镜、旁白与原声交接写法见 [`references/editorial-craft.md`](../../skills/video-recap/references/editorial-craft.md)，多集长篇见 [`references/long-form.md`](../../skills/video-recap/references/long-form.md)。
+- 公共剪辑心法见 [`references/craft/pacing-and-story.md`](../../skills/video-recap/references/craft/pacing-and-story.md)，四大片型流程见 [`references/playbooks/`](../../skills/video-recap/references/playbooks/long-form-recap.md)。
 - 唯一机器交接文件 `timeline.json` v3 见 [`references/timeline-schema.md`](../../skills/video-recap/references/timeline-schema.md)；Remotion 透明包装见 [`references/packaging-and-sfx.md`](../../skills/video-recap/references/packaging-and-sfx.md)。
 
 ## 版权说明

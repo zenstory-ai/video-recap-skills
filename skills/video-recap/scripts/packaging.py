@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Data-driven visual packaging, Remotion animated overlay bridge & speech-safe SFX over timeline.json v3.
 
-Subcommands: list-themes | apply | place-sfx | remotion-init | remotion-render.
+Subcommands: kinetic | remotion-init | remotion-render | place-sfx | apply | list-themes.
 Pure stdlib by default; probes Pillow -> ImageMagick -> ffmpeg drawtext -> stdlib PNG for static
 plates, and Node/npx Remotion for transparent ProRes 4444 / VP9 animated overlays.
 """

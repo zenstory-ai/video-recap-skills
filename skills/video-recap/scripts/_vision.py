@@ -15,9 +15,7 @@ from _models import ensure_model
 
 __all__ = [
     "choose_safe_text_rect",
-    "detect_faces_bgr",
     "detect_faces_bgr_with_status",
-    "detect_faces_in_video",
     "detect_persons_bgr",
     "detect_timeline_faces_at",
     "extract_bgr_frame",
@@ -96,16 +94,6 @@ def detect_faces_bgr_with_status(
             "sharpness": round(f_sharp, 2),
         })
     return out, []
-
-
-def detect_faces_bgr(
-    frame_bgr: Any,
-    *,
-    allow_download: bool = True,
-    score_threshold: float = 0.6,
-) -> list[dict[str, Any]]:
-    """Detect normalized `[0..1]` faces + eye/mouth landmarks using cached OpenCV Zoo YuNet."""
-    return detect_faces_bgr_with_status(frame_bgr, allow_download=allow_download, score_threshold=score_threshold)[0]
 
 
 def _yolox_grids_strides(np_mod: Any) -> tuple[Any, Any]:
@@ -205,20 +193,6 @@ def detect_persons_bgr(
     return out, []
 
 
-def detect_faces_in_video(
-    video_path: str | Path,
-    timestamps: Sequence[float],
-    *,
-    allow_download: bool = True,
-    score_threshold: float = 0.6,
-) -> list[list[dict[str, Any]]]:
-    """Run YuNet face detection at each timestamp; gracefully returns empty lists if cv2 missing."""
-    return [
-        detect_faces_bgr(extract_bgr_frame(video_path, t), allow_download=allow_download, score_threshold=score_threshold)
-        for t in timestamps
-    ]
-
-
 def map_source_box_to_canvas(
     box: Sequence[float],
     src_w: int,
@@ -278,7 +252,7 @@ def detect_timeline_faces_at(
     cw, ch = int(canvas.get("width") or sw), int(canvas.get("height") or sh)
     fit = str((canvas.get("viewport") or {}).get("fit") or "contain")
     src_t = span["in"] + (t_s - span["timeline_start"]) * span["speed"]
-    faces = detect_faces_bgr(extract_bgr_frame(spath, src_t), allow_download=allow_download)
+    faces, _ = detect_faces_bgr_with_status(extract_bgr_frame(spath, src_t), allow_download=allow_download)
     mapped: list[list[float]] = []
     for f in faces:
         proj = map_source_box_to_canvas(
