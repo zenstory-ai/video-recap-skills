@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # Hard anti-bloat guardrails (raise explicitly with an .agents/notes/ rationale if needed).
 MAX_SCRIPT_MODULE_LINES = 550
-SKILL_TOTAL_PY_LOC_BUDGET = 7900  # 2026-12-19 v1.0 Milestone 3 (+reframe.py & frames --timeline); see .agents/notes/implemented/architecture/2026-12-19-v1-four-layer-architecture.md
+SKILL_TOTAL_PY_LOC_BUDGET = 8300  # 2026-12-19 v1.0 Milestone 4 (+_vision.py & generic kinetic text); see .agents/notes/implemented/architecture/2026-12-19-v1-four-layer-architecture.md
 MAX_PY_FILES_PER_SKILL = 20
 SKILL_MD_CHAR_BUDGET = 4300  # 2026-11-25 raised for the long-form entry points, same note
 REFERENCE_CHAR_BUDGET = 2500
@@ -16,7 +16,7 @@ SKILL_TOTAL_CHAR_BUDGET = 26000  # 2026-12-19 v1.0 4 lazy-loaded format playbook
 
 CORE_MODULES = frozenset({
     "probe", "frames", "transcribe", "tts", "render", "check",
-    "_common", "_audio", "_subtitles", "_models",
+    "_common", "_audio", "_subtitles", "_models", "_vision",
 })
 CORE_CLI_MODULES = frozenset({"probe", "frames", "transcribe", "tts", "render", "check"})
 COMPANION_MODULES = frozenset({"export_jianying", "packaging", "plan", "separate", "beats", "tighten", "reframe"})

@@ -23,18 +23,16 @@ python3 scripts/packaging.py remotion-render media/remotion --timeline timeline.
   - `kind: "reaction"`：无底框粗描边反应花字（2–7 字口语吐槽/震惊），后置半拍不抢包袱。
 - **泛知识/人物故事**：可选 `portrait-cinema`、`portrait-stage`、`landscape-editorial` 的半透明磨砂 `chapter`/`quote`/`scene` 卡片与 `callouts`。
 
-## 2. 静态 PNG 包装（快速/纯离线兜底）
+## 2. 通用开源动态花字原语（`kinetic`）与静态兜底
 
-无需 Node/Remotion 时用 `packaging.py apply`（Pillow → ImageMagick → `ffmpeg drawtext` 逐级渲染，按 `id` 幂等覆盖并校验碰撞与 `safe_y`）：
+严格限定为通用开源原语（通用开源字体 + 避人脸/避底栏字幕安全区自动定位，不做任何商业平台专属模板）：
 
 ```bash
-python3 scripts/packaging.py apply timeline.json --theme portrait-stage \
-  --title "主标题" [--cards cards.json] [--callouts callouts.json] \
-  [--plates-dir media/plates] [--out timeline.json]
+python3 scripts/packaging.py kinetic timeline.json --items kinetic.json [--font-file font.ttf] [--out timeline.json]
 ```
 
-- `--cards`：`[{"title": "...", "subtitle": "...", "kind": "huazi|reaction|chapter|quote|scene", "side": "left|right", "start": 1.0, "end": 4.0}]`
-- `--callouts`：`[{"slot": "callout_upper|callout_lower", "text": "...", "start": 5.0, "end": 7.5, "motion": "none|slide_up"}]`（`slot` 省略时上下交替，`motion` 默认 `none`）
+- `kind` 支持三类：`keyword_pop`（重点词高亮弹出）、`emphasis`（情绪短强调词/动态短标题）、`chapter_card`（章节标题卡/信息标签）；自动读取小模型人脸框与 `subtitle_style.safe_y` 选位避让，写入 `overlays[]` 淡入淡出+轻动效，并在 `export_jianying.py` 同步映射为可编辑文字轨。
+- 整套静图兜底：`packaging.py apply timeline.json --theme portrait-stage --title "主标题" [--cards cards.json] [--callouts callouts.json] [--out timeline.json]`。
 
 ## 3. 真实素材音效与防撞人声
 
