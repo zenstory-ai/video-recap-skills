@@ -30,4 +30,6 @@ python3 scripts/export_jianying.py timeline.json --check-export movie.mp4 \
 
 无混音时省略 `--master-wav`，仅核对帧率和帧数。附混音时额外抽测前 30 秒，检查双流 MP4 中 AAC 起始补偿。遇到 `aac_delay` 可重开复导，或加 `--repair-to aligned.mp4`。只有波形符合延后 2112 个采样的特征时才无重编码另存，复查通过才保留新文件。`frame_mismatch` 请核对帧率与片长后重导。`inconclusive` 需另行检查音轨，静音、短片或手动改混音会影响判断。
 
+`--check-export` 不判断画面串镜。用 `check.py movie.mp4 --timeline timeline.json --probe media/probe.json --inspect-dir out/qa --out check.json` 查实际复导文件。按 `craft/pacing-and-story.md` 第 4 节复看橙框，确认后修时间线、重建草稿并复导对比。仅交草稿时说明未验证剪映实导。
+
 协议来源和开源许可见 `jianying/SOURCE.md` 与 `jianying/LICENSE.duo-video`。

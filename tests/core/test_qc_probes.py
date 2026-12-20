@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from fractions import Fraction
 from pathlib import Path
 
 import _qc_probes
@@ -159,3 +160,111 @@ def test_v1_1_dual_color_subs_dehaze_qc_source_crop_cover_4d_and_ab_report(tmp_p
     ))
     html_txt = r_html.read_text(encoding="utf-8")
     assert "盲评模式" in html_txt and "vidPrev" in html_txt and "demo" in html_txt
+
+
+def test_rendered_runs_cover_unplanned_and_early_cuts_without_flagging_normal_motion():
+    from _vision import short_visual_runs
+
+    # Before a planned splice, one frame already shows the next angle. Later,
+    # a three-frame insert straddles a splice. Neither is a short timeline clip.
+    scores = [0.5] * 160
+    for i in (10, 29, 30, 59, 62, 97, 99, 125):
+        scores[i] = 48
+    scores[70:81] = [32] * 11
+    assert short_visual_runs(scores, 30, [10, 30, 61, 124]) == [
+        (29, 30, "rendered_flash"), (59, 62, "rendered_flash"),
+        (97, 99, "rendered_flash"), (124, 125, "rendered_cut_offset")]
+    assert short_visual_runs([0] * 50, 30, [5, 10]) == []
+
+
+def test_rendered_flash_without_probe_is_seekable_advisory_and_disappears_after_repair(tmp_path, require_ffmpeg):
+    tl = {"canvas": {"width": 160, "height": 120, "fps": 30},
+          "sources": {"s": "src.mp4"}, "video": [
+              {"id": "a", "source": "s", "in": 4, "out": 5, "audio": "mute"},
+              {"id": "b", "source": "s", "in": 8, "out": 9, "audio": "mute"}]}
+    for bad in [True, False]:
+        movie = tmp_path / f"edit-{bad}.mp4"
+        vf = "drawbox=color=gray:t=fill:enable='gte(n,30)'"
+        if bad:
+            vf += ",drawbox=color=white:t=fill:enable='eq(n,29)'"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=navy:s=160x120:r=30:d=2",
+                        "-vf", vf, "-pix_fmt", "yuv420p", str(movie)], check=True)
+        rep = check.check_media(movie, timeline=tl, inspect_dir=tmp_path / str(bad),
+                                allow_download=False, face_detector=lambda *_: [])
+        assert rep["ok"] is True
+        hits = [h for h in rep["review_hints"] if h["code"] == "rendered_flash"]
+        assert len(hits) == int(bad)
+        if bad:
+            hit = hits[0]
+            assert hit["frame_range"] == [29, 30] and hit["clip_ids"] == ["a"]
+            assert hit["at_s"] == 0.966667 and hit["repair_hint"]
+            assert Path(hit["sheet"]).is_file()
+            assert rep["checks"]["visual_health"]["status"] == "warn"
+            assert rep["telemetry"]["cut_review"]["frames_scanned"] == 60
+            html = Path(rep["telemetry"]["report_html"]).read_text(encoding="utf-8")
+            assert "切点复核" in html and Path(hit["sheet"]).name in html
+            assert "技术通过 · 待复核" in html and "0.25×" in html
+
+
+def test_residual_preview_uses_timeline_speed_and_preserves_unavailable_probe(tmp_path, monkeypatch):
+    p = tmp_path / "probe.json"
+    p.write_text(json.dumps({"sources": [{"path": "ep.mp4", "cuts": [10.00003, 11.84, 13]}]}), encoding="utf-8")
+    span = {"source": "e", "id": "v", "in": 10, "out": 12, "duration": 1,
+            "timeline_start": 0, "timeline_end": 1, "speed": 2}
+    tl = {"sources": {"e": "ep.mp4"}, "canvas": {"fps": 30}}
+    hints = _qc_probes.probe_flash_and_residual([span], tl, probe_path=p)
+    assert len(hints) == 1 and hints[0]["bleed_s"] == 0.16
+    assert hints[0]["preview_s"] == 0.92 and hints[0]["duration_s"] == 0.08
+
+    def unavailable(*args):
+        raise RuntimeError("filter missing")
+
+    limitations = []
+    monkeypatch.setattr(check, "scan_frame_changes", unavailable)
+    summary = check._cut_review(p, 30, 1, [span], hints, None, limitations)
+    assert summary["frames_scanned"] == 0 and summary["source_warnings"] == 1
+    assert hints[0]["repair_hint"] and "扫描未完成" in limitations[0]
+    p.write_text("{", encoding="utf-8")
+    assert _qc_probes.probe_flash_and_residual([span], tl, probe_path=p, limitations=limitations) == []
+    assert "源切点" in limitations[-1]
+
+
+def test_cut_hint_visible_even_when_cli_writes_json(tmp_path, monkeypatch, capsys):
+    out = tmp_path / "check.json"
+    report = {"ok": True, "telemetry": {"cut_review": {"candidate_count": 1, "source_warnings": 0,
+              "frames_scanned": 90}}, "review_hints": [{"code": "rendered_flash", "at_s": 1.2}]}
+    monkeypatch.setattr(check, "check_media", lambda *a, **kw: report)
+    assert check.main(["movie.mp4", "--out", str(out)]) == 0
+    assert json.loads(out.read_text(encoding="utf-8")) == report
+    err = capsys.readouterr().err
+    assert "1.200" in err and "复核" in err
+
+
+def test_cut_probe_keeps_same_named_sources_separate(tmp_path):
+    probe = tmp_path / "probe.json"
+    probe.write_text(json.dumps({"sources": [
+        {"path": "first/shot.mp4", "cuts": [0.03]},
+        {"path": "second/shot.mp4", "cuts": [0.95]},
+    ]}), encoding="utf-8")
+    tl = {"sources": {"a": "first/shot.mp4", "b": "second/shot.mp4", "c": "other/shot.mp4"}}
+    assert _qc_probes._cuts_by_source(probe, tl) == {"a": [0.03], "b": [0.95]}
+    probe.write_text(json.dumps({"sources": [{"path": "second/shot.mp4", "cuts": [0.95]}]}), encoding="utf-8")
+    assert _qc_probes._cuts_by_source(probe, tl) == {"b": [0.95]}
+
+
+def test_rendered_flash_tracks_frame_rate_across_layouts(tmp_path, require_ffmpeg):
+    from _vision import scan_frame_changes
+
+    for rate, size in [("24", "128x72"), ("25", "72x128"), ("30000/1001", "96x96"),
+                       ("50", "128x72"), ("60", "72x128")]:
+        fps = float(Fraction(rate))
+        start, end = round(fps * 0.65), round(fps * 0.75)
+        movie = tmp_path / f"rate-{round(fps)}.mp4"
+        # Independent of a timeline: a short insert, followed by an ordinary hard cut.
+        vf = (f"drawbox=color=white:t=fill:enable='between(n,{start},{end - 1})',"
+              f"drawbox=color=gray:t=fill:enable='gte(n,{round(fps * 1.4)})'")
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=navy:s={size}:r={rate}:d=2",
+                        "-vf", vf, "-pix_fmt", "yuv420p", str(movie)], check=True)
+        total, runs = scan_frame_changes(movie, fps, [], 2)
+        assert total == round(2 * fps)
+        assert runs == [(start, end, "rendered_flash")]

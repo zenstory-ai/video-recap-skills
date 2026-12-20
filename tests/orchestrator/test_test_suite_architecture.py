@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # Hard anti-bloat guardrails (raise explicitly with an .agents/notes/ rationale if needed).
 MAX_SCRIPT_MODULE_LINES = 550
-SKILL_TOTAL_PY_LOC_BUDGET = 9000  # See 2026-12-20-jianying-native-export.md (native export regressions).
+SKILL_TOTAL_PY_LOC_BUDGET = 9200  # See 2026-12-20-cut-review.md (rendered cut review).
 MAX_PY_FILES_PER_SKILL = 20
 SKILL_MD_CHAR_BUDGET = 4300  # 2026-11-25 raised for the long-form entry points, same note
 REFERENCE_CHAR_BUDGET = 2500

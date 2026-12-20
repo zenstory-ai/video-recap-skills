@@ -6,6 +6,7 @@ Stdlib-only at import time; lazily imports `cv2` so isolated module imports neve
 from __future__ import annotations
 
 import math
+import statistics
 import tempfile
 from pathlib import Path
 from typing import Any, Sequence
@@ -15,6 +16,7 @@ from _models import ensure_model
 
 __all__ = [
     "choose_safe_text_rect",
+    "cut_sheet", "scan_frame_changes", "short_visual_runs",
     "detect_faces_bgr_with_status",
     "detect_persons_bgr",
     "detect_timeline_faces_at",
@@ -154,7 +156,7 @@ def detect_persons_bgr(
             _YOLOX_SESSIONS[model_p] = sess
         scale = min(640.0 / h, 640.0 / w)
         nw, nh = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
-        canvas = np.full((640, 640, 3), 114.0, dtype=np.float32)
+        canvas: np.ndarray = np.full((640, 640, 3), 114.0, dtype=np.float32)
         canvas[:nh, :nw] = cv2.resize(frame_bgr, (nw, nh)).astype(np.float32)
         in_name = sess.get_inputs()[0].name
         raw = sess.run(None, {in_name: canvas.transpose(2, 0, 1)[None, ...]})[0][0]
@@ -343,3 +345,62 @@ def choose_safe_text_rect(
         "subtitle_clear": best_sub_ov < 1e-4,
         "avoid_clear": best_avoid_ov < 1e-4,
     }
+
+
+def short_visual_runs(scores: Sequence[float], fps: float, edits: Sequence[int]) -> list[tuple[int, int, str]]:
+    """Return half-open frame ranges. scores[n] compares frames n-1 and n."""
+    radius = max(2, min(8, round(fps * 0.135)))
+    peaks = []
+    for n, score in enumerate(scores):
+        if n == 0 or score < 18:
+            continue
+        # Adjacent peaks must survive: a one-frame insert has no quiet frame between its edges.
+        nearby = [*scores[max(1, n - 7):n], *scores[n + 1:n + 8]]
+        if score >= 3 * statistics.median(nearby or [0]) + 6:
+            peaks.append(n)
+    runs: list[tuple[int, int, str]] = []
+    paired: set[int] = set()
+    for a, b in zip(peaks, peaks[1:]):
+        if b - a <= radius:
+            runs.append((a, b, "rendered_flash"))
+            paired.update((a, b))
+    # A single nearby cut can be normal motion or a deliberate split in a continuous shot.
+    # Suppress offsets next to a correctly aligned peak or an already reported insert.
+    aligned = set(peaks)
+    for edge in edits:
+        if edge in aligned:
+            continue
+        near = [n for n in range(edge - radius, edge + radius + 1) if n in aligned]
+        if near:
+            n = min(near, key=lambda x: abs(x - edge))
+            if n not in paired:
+                runs.append((min(n, edge), max(n, edge), "rendered_cut_offset"))
+    return sorted(set(runs))
+
+
+def scan_frame_changes(media: Path, fps: float, edits: Sequence[int], duration: float):
+    """Measure every decoded transition, keeping only one luma delta per frame."""
+    vf = ("crop=iw:ih*0.8:0:ih*0.05,scale=80:48,format=yuv420p,tblend=all_mode=difference,"
+          "signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-")
+    result = run_cmd(["ffmpeg", "-v", "error", "-i", str(media), "-map", "0:v:0", "-vf", vf,
+                      "-f", "null", "-"], timeout=max(60, duration), check=True)
+    scores = [0.0] + [float(line.split("=")[1]) for line in result.stdout.splitlines()
+                      if line.startswith("lavfi.signalstats.YAVG=")]
+    if len(scores) <= 1:
+        raise ValueError("no frame differences returned")
+    return len(scores), short_visual_runs(scores, fps, edits)
+
+
+def cut_sheet(media: Path, fps: float, first: int, end: int, total: int, directory: Path) -> Path:
+    """Show the candidate with context. Seek just before the first required CFR frame."""
+    start = max(0, first - 3)
+    count = min(total, end + 3) - start
+    path = directory / f"cut_{first:07d}_{end:07d}.jpg"
+    directory.mkdir(parents=True, exist_ok=True)
+    vf = (f"scale=144:-2,drawbox=color=orange:thickness=4:enable='between(n,{first-start},{end-start-1})',"
+          f"tile={count}x1:padding=2")
+    run_cmd(["ffmpeg", "-v", "error", "-y", "-ss", f"{max(0, start - 0.25)/fps:.8f}",
+             "-i", str(media), "-vf", vf, "-frames:v", "1", "-q:v", "3", str(path)], timeout=30, check=True)
+    if not path.is_file():
+        raise RuntimeError("cut preview unavailable")
+    return path
