@@ -10,6 +10,10 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- `check.py` 逐帧扫描实际成片，在切点复核页标出短暂插镜、提前或延后切换，提供时间码、逐帧拼图和返修建议。四种片型共用同一套复看流程，提示不改变技术验收结果。
+
 ### Fixed
 
 - 修复剪映草稿非对称裁切偏移、配乐越界黑尾、非零入点循环缺口、双行花字反序和直通 Alpha MOV 渐变过亮。新增原生 MP4 帧数核验及 AAC 起始补偿检查，可无损另存修正副本。

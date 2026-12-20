@@ -23,6 +23,7 @@ from _qc_probes import (
     probe_motion_and_luma, probe_portrait_and_mouth, probe_speech_tail_and_offset,
 )
 from _subtitles import wrap_subtitle_text
+from _vision import cut_sheet, scan_frame_changes
 
 __all__ = ["check_media", "main"]
 
@@ -242,6 +243,49 @@ def _build_inspect_sheets(media: Path, dur: float, timeline: dict[str, Any] | No
     return sheets
 
 
+def _cut_review(media, fps, dur, spans, hints, inspect_dir, limitations):
+    edits = {round(sp["timeline_start"] * fps) for sp in spans[1:]}
+    summary = {"frames_scanned": 0, "candidate_count": 0, "source_warnings": len(hints), "sheets": 0}
+    try:
+        total, runs = scan_frame_changes(media, fps, sorted(edits), dur)
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
+        limitations.append(f"成片切点扫描未完成，请手动核对切点前后画面。{str(exc)[:160]}")
+        return summary
+    summary.update(frames_scanned=total, candidate_count=len(runs))
+    rendered = []
+    for a, b, code in runs:
+        clips = [sp for sp in spans if round(sp["timeline_start"] * fps) < b and round(sp["timeline_end"] * fps) > a]
+        ids = [sp["id"] for sp in clips]
+        nearby = sorted(n for n in range(a, b + 1) if n in edits)
+        if code == "rendered_cut_offset":
+            kind = "画面切换早于计划" if b in edits else "画面切换晚于计划"
+        else:
+            kind = "两次突变间的短画面"
+        repair = ("检查前镜出点，确认误带后回收尾帧" if b in edits else
+                  "检查后镜入点，确认误带后跳过头帧" if a in edits else
+                  "核对两侧源切点，确认误带后调整取景区间" if nearby else "核对源片内切镜或叠层起止")
+        repair += "。保留有意快切，改画面时保持对白、字幕和拍点同步，重导复查。"
+        rendered.append({"check": "visual_health", "code": code, "clip_ids": ids, "cut_frames": nearby,
+                         "frame_range": [a, b], "at_s": round(a / fps, 6), "end_s": round(b / fps, 6),
+                         "detail": f"{kind}，{a/fps:.3f}–{b/fps:.3f}s，{b-a} 帧，{' / '.join(map(str, ids))}",
+                         "repair_hint": repair})
+    hints[:0] = rendered
+    if inspect_dir:
+        if len(hints) > 24:
+            limitations.append("仅为前 24 条切点提示生成拼图，其余请按时间码逐帧复看。")
+        for h in hints[:24]:
+            a, b = h.get("frame_range") or [round(h.get("preview_s", h["at_s"]) * fps), 0]
+            b = b or a + max(1, round(h.get("duration_s", 0) * fps))
+            if 0 <= a < b <= total:
+                try:
+                    h["sheet"] = str(cut_sheet(media, fps, a, b, total, Path(inspect_dir)))
+                    summary["sheets"] += 1
+                except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+                    limitations.append(f"切点拼图生成中断，仍可按帧号复核。{str(exc)[:120]}")
+                    break
+    return summary
+
+
 def check_media(
     media_path: str | Path,
     *,
@@ -317,8 +361,8 @@ def check_media(
         durs = [s["duration"] for s in spans]
         telemetry["clip_count"] = len(spans)
         telemetry["median_clip_s"] = round(statistics.median(durs), 3) if durs else 0.0
-        telemetry["flash_sliver_warnings"] = [{"id": s["id"], "duration_s": round(s["duration"], 4)} for s in spans if s["duration"] < 0.1]
-        review_hints.extend({"check": "av_sync", "code": "flash_sliver", **w} for w in telemetry["flash_sliver_warnings"])
+        telemetry["flash_sliver_warnings"] = [{"id": s["id"], "duration_s": round(s["duration"], 4), "at_s": s["timeline_start"]} for s in spans if s["duration"] < 0.1]
+
     sync_issues = []
     if info and info.get("has_audio") and abs(dur - float(info.get("audio_duration_s") or dur)) > 0.2:
         sync_issues.append(f"video={dur:.3f}s vs audio={float(info.get('audio_duration_s') or dur):.3f}s")
@@ -372,13 +416,19 @@ def check_media(
     blacks, freezes = _scan_visual(media)
     edge_dark = _scan_edge_luma(media, dur, float((timeline or {}).get("end_fade_s") or 0.0))
     frame_warns = _framing_hints(timeline, base_dir)
-    flash_res_warns = probe_flash_and_residual(spans, timeline, probe_path=probe_path) if (timeline and spans) else []
+    flash_res_warns = [{"check": "av_sync", "code": "flash_sliver", **w} for w in telemetry["flash_sliver_warnings"]]
+    if timeline and spans:
+        if not probe_path and base_dir:
+            probe_path = base_dir / "media" / "probe.json"
+        flash_res_warns.extend(probe_flash_and_residual(spans, timeline, probe_path=probe_path, limitations=limitations))
+    if info and info.get("has_video") and info.get("fps"):
+        telemetry["cut_review"] = _cut_review(media, float(info["fps"]), dur, spans, flash_res_warns, inspect_dir, limitations)
     bar_warns = probe_border_bars(media, dur)
     vision_warns = probe_portrait_and_mouth(media, dur, timeline, spans, base_dir=base_dir, transcript_path=transcript_path, allow_download=allow_download, face_detector=face_detector, limitations=limitations)
     motion_warns = probe_motion_and_luma(media, dur, spans) if spans else []
     cover_rep, cover_warns = check_cover_candidates(media, dur, allow_download=allow_download, face_detector=face_detector, limitations=limitations)
     telemetry["black_spans"], telemetry["freeze_spans"], telemetry["cover_check"] = blacks, freezes, cover_rep
-    extra_v_hints = [*edge_dark, *frame_warns, *flash_res_warns, *bar_warns, *vision_warns, *motion_warns, *cover_warns]
+    extra_v_hints = [*flash_res_warns, *edge_dark, *frame_warns, *bar_warns, *vision_warns, *motion_warns, *cover_warns]
     review_hints.extend({"check": "visual_health", "code": "black_span", **b} for b in blacks)
     review_hints.extend({"check": "visual_health", "code": "freeze_span", **f} for f in freezes)
     review_hints.extend(extra_v_hints)
@@ -469,6 +519,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         separate_report=args.separate_report, allow_download=not args.no_download, compare_media=args.compare,
     )
     save_json(args.out, report) if args.out else sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+    cut = report["telemetry"].get("cut_review")
+    if cut and (cut["candidate_count"] or cut["source_warnings"] or not cut["frames_scanned"]):
+        times = [f"{h.get('preview_s', h.get('at_s', 0)):.3f}s" for h in report["review_hints"]
+                 if str(h.get("code")).startswith(("rendered_", "residual_cut", "flash_"))]
+        where = report["telemetry"].get("report_html") or "review_hints（可加 --inspect-dir 看拼图）"
+        print(f"切点待复核 · 已扫 {cut['frames_scanned']} 帧，成片候选 {cut['candidate_count']} 处，"
+              f"时间线提示 {cut['source_warnings']} 条。{' '.join(times[:8])} 见 {where}。"
+              "看前后帧，误带才修，重导复查。", file=sys.stderr)
     return 0 if report["ok"] else 1
 
 

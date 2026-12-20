@@ -7,6 +7,7 @@ import json
 import math
 import os
 import subprocess
+from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
@@ -30,8 +31,17 @@ def _cuts_by_source(probe_path: str | Path | None, timeline: dict[str, Any]) -> 
     if not probe_path or not Path(probe_path).is_file():
         return {}
     rows = (load_json(probe_path) or {}).get("sources") or []
-    by_name = {Path(str(r.get("path", ""))).name: [float(c) for c in (r.get("cuts") or ())] for r in rows if r.get("path")}
-    return {sid: by_name[Path(str(raw)).name] for sid, raw in (timeline.get("sources") or {}).items() if Path(str(raw)).name in by_name}
+    paths = {sid: Path(str(raw)) for sid, raw in (timeline.get("sources") or {}).items()}
+    probes = {Path(r["path"]): r.get("cuts") for r in rows if r.get("path")}
+    # Only fall back to a basename when both sides identify one distinct file.
+    left, right = Counter(p.name for p in set(paths.values())), Counter(p.name for p in probes)
+    unique = {p.name: cuts for p, cuts in probes.items() if left[p.name] == right[p.name] == 1}
+    matched = {}
+    for sid, path in paths.items():
+        cuts = probes.get(path, unique.get(path.name))
+        if isinstance(cuts, list):
+            matched[sid] = [float(c) for c in cuts]
+    return matched
 
 
 def parse_transcript_specs(
@@ -72,12 +82,18 @@ def probe_flash_and_residual(
     *,
     probe_path: str | Path | None = None,
     residual_frames: int = 3,
+    limitations: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Detect isolated short clips, A->X->A flash anomalies, and +/-3 frame residual native cut bleeds."""
     hints: list[dict[str, Any]] = []
     fps = float(parse_fps((timeline.get("canvas") or {}).get("fps")))
-    edge_tol = max(0.06, residual_frames / max(1.0, fps))
-    cuts_map = _cuts_by_source(probe_path, timeline)
+    try:
+        cuts_map = _cuts_by_source(probe_path, timeline)
+    except (OSError, ValueError, TypeError, AttributeError):
+        cuts_map = {}
+    missing = {str(sp["source"]) for sp in spans} - cuts_map.keys()
+    if missing and limitations is not None:
+        limitations.append(f"{len(missing)} 个画面源缺少源切点对照，请核对 --probe 与 --scenes。仍检查成片。")
 
     for i, sp in enumerate(spans):
         dur = float(sp["duration"])
@@ -87,11 +103,22 @@ def probe_flash_and_residual(
             prev_s, nxt_s = spans[i - 1], spans[i + 1]
             if prev_s["source"] == nxt_s["source"] and (sp["source"] != prev_s["source"] or abs(sp["in"] - prev_s["out"]) > 2.0):
                 hints.append({"check": "visual_health", "code": "flash_frame_axa", "clip_id": sp["id"], "at_s": round(sp["timeline_start"], 3), "duration_s": round(dur, 4), "detail": f"A->X->A flash anomaly at {sp['timeline_start']:.2f}s ({sp['id']}, {dur:.3f}s between same-source {prev_s['id']}/{nxt_s['id']})"})
+        speed = float(sp.get("speed") or 1)
         for cut_t in cuts_map.get(str(sp["source"]), ()):
-            if sp["in"] < cut_t <= sp["in"] + edge_tol:
-                hints.append({"check": "visual_health", "code": "residual_cut_bleed", "clip_id": sp["id"], "edge": "in", "at_s": round(sp["timeline_start"], 3), "source_cut_s": round(cut_t, 4), "bleed_s": round(cut_t - sp["in"], 4), "detail": f"{sp['id']} cut-in {sp['in']:.3f}s leaks {cut_t - sp['in']:.3f}s before native cut at {cut_t:.3f}s"})
-            if sp["out"] - edge_tol <= cut_t < sp["out"]:
-                hints.append({"check": "visual_health", "code": "residual_cut_bleed", "clip_id": sp["id"], "edge": "out", "at_s": round(sp["timeline_end"], 3), "source_cut_s": round(cut_t, 4), "bleed_s": round(sp["out"] - cut_t, 4), "detail": f"{sp['id']} cut-out {sp['out']:.3f}s leaks {sp['out'] - cut_t:.3f}s past native cut at {cut_t:.3f}s"})
+            if not sp["in"] < cut_t < sp["out"]:
+                continue
+            for edge, anchor in (("in", "timeline_start"), ("out", "timeline_end")):
+                bleed = abs(cut_t - sp[edge])
+                length = bleed / speed
+                # probe.py rounds source cuts to four decimal places.
+                if bleed <= 0.00005 or length * fps > residual_frames + 1e-6:
+                    continue
+                start = sp[anchor] - (length if edge == "out" else 0)
+                hints.append({"check": "visual_health", "code": "residual_cut_bleed", "clip_id": sp["id"],
+                              "edge": edge, "at_s": round(sp[anchor], 3), "source_cut_s": round(cut_t, 4),
+                              "preview_s": round(max(0, start), 6), "duration_s": round(length, 6),
+                              "bleed_s": round(bleed, 4), "detail": f"{sp['id']} {edge} 距源切点约 {length*fps:.1f} 成片帧",
+                              "repair_hint": f"对照源片 {cut_t:.4f}s 附近，确认跨镜后再贴齐源切点，保留连续动作。"})
     return hints
 
 
@@ -457,6 +484,11 @@ def build_qa_report_html(
         f'<tr><td>{html.escape(k)}</td><td class="st-{html.escape(str(v.get("status")))}">{html.escape(str(v.get("status")))}</td><td>{html.escape(str(v.get("detail") or ""))}</td></tr>'
         for k, v in checks.items()
     )
+    review = (report.get("telemetry") or {}).get("cut_review") or {}
+    hints = [dict(h, preview=Path(h["sheet"]).name) if h.get("sheet") else h for h in hints]
+    status, label = ("warn", "技术通过 · 待复核") if hints else ("pass", "技术通过")
+    if not report.get("ok"):
+        status, label = "fail", "FAIL"
     hint_json = json.dumps(hints, ensure_ascii=False).replace("</", "<\\/")
     lim_html = (
         '<div class="lim"><strong>Limitations / Degraded Probes:</strong><ul>'
@@ -481,23 +513,34 @@ button:hover{{background:#344663}}table{{width:100%;border-collapse:collapse;mar
 .hint{{background:#19202d;border:1px solid #2a3447;border-radius:8px;padding:8px 10px;display:flex;gap:10px;align-items:center}}
 .sheets{{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px;margin-top:14px}}.card{{background:#19202d;padding:10px;border-radius:10px}}
 .card img{{width:100%;border-radius:6px}}</style></head><body>
-<h1>QA Report: {html.escape(media.name)} <span class="st-{'pass' if report.get('ok') else 'fail'}">({'OK' if report.get('ok') else 'FAIL'})</span></h1>
-{compare_block}{lim_html}
+<h1>QA Report: {html.escape(media.name)} <span class="st-{status}">({label})</span></h1>
+<h2>切点复核</h2><p>已扫描 {review.get('frames_scanned', 0)} 帧 · 成片候选 {review.get('candidate_count', 0)} 处 · 时间线提示 {review.get('source_warnings', 0)} 条。橙框标出需复核的画面，技术检查通过仍可能有残镜。</p>
+<button id="rate">切换到 0.25× 慢放</button>{compare_block}{lim_html}
 <h2>Checks</h2><table><thead><tr><th>Check</th><th>Status</th><th>Detail</th></tr></thead><tbody>{check_rows}</tbody></table>
 <h2>Review Hints ({len(hints)})</h2><div id="hints" class="hints"></div>
 <h2>QA Contact Sheets</h2><div class="sheets">{''.join(sheet_cards)}</div>
 <script>
 const hints = {hint_json}, vMain = document.getElementById('vidMain'), vPrev = document.getElementById('vidPrev'), box = document.getElementById('hints');
+document.getElementById('rate').onclick = function() {{
+  vMain.playbackRate = vMain.playbackRate === 1 ? 0.25 : 1;
+  if (vPrev) vPrev.playbackRate = vMain.playbackRate;
+  this.textContent = vMain.playbackRate === 1 ? '切换到 0.25× 慢放' : '恢复原速';
+}};
 hints.forEach((h) => {{
   const row = document.createElement('div'); row.className = 'hint';
-  const t = h.at_s ?? h.at ?? (Array.isArray(h.span_s) ? h.span_s[0] : null);
+  const t = h.preview_s ?? h.at_s ?? h.at ?? (Array.isArray(h.span_s) ? h.span_s[0] : null);
   if (typeof t === 'number') {{
     const btn = document.createElement('button'); btn.textContent = '@' + t.toFixed(2) + 's';
-    btn.onclick = () => {{ vMain.currentTime = t; vMain.play(); if (vPrev) {{ vPrev.currentTime = t; vPrev.play(); }} }};
+    btn.onclick = () => {{ vMain.scrollIntoView({{block:'center'}}); vMain.currentTime = Math.max(0,t-0.4); vMain.play(); if (vPrev) {{ vPrev.currentTime = vMain.currentTime; vPrev.play(); }} }};
     row.appendChild(btn);
   }}
   const txt = document.createElement('span'); txt.textContent = '[' + (h.code || 'hint') + '] ' + (h.detail || JSON.stringify(h));
+  if (h.repair_hint) txt.textContent += ' · ' + h.repair_hint;
   row.appendChild(txt); box.appendChild(row);
+  if (h.preview) {{
+    const img = document.createElement('img'); img.src = encodeURIComponent(h.preview); img.loading = 'lazy';
+    img.style.maxWidth = '100%'; img.style.alignSelf = 'start'; img.alt = '切点前后逐帧对照'; box.appendChild(img);
+  }}
 }});
 const syncBtn = document.getElementById('syncBtn'), blindBtn = document.getElementById('blindBtn'); let blind = false;
 if (syncBtn && vPrev) syncBtn.onclick = () => {{ vPrev.currentTime = vMain.currentTime; vMain.play(); vPrev.play(); }};
