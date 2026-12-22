@@ -11,10 +11,11 @@ import tempfile
 from pathlib import Path
 from typing import Any, Sequence
 
-from _common import has_tool, parse_focus, probe_media, resolve_source, run_cmd, timeline_video_spans
+from _common import has_tool, parse_focus, parse_pan, probe_media, resolve_source, run_cmd, timeline_video_spans
 from _models import ensure_model
 
 __all__ = [
+    "build_transitions_preview",
     "choose_safe_text_rect",
     "cut_sheet", "scan_frame_changes", "short_visual_runs",
     "detect_faces_bgr_with_status",
@@ -22,6 +23,7 @@ __all__ = [
     "detect_timeline_faces_at",
     "extract_bgr_frame",
     "map_source_box_to_canvas",
+    "probe_video_faces",
 ]
 
 _YOLOX_SESSIONS: dict[str, Any] = {}
@@ -404,3 +406,94 @@ def cut_sheet(media: Path, fps: float, first: int, end: int, total: int, directo
     if not path.is_file():
         raise RuntimeError("cut preview unavailable")
     return path
+
+
+def _span_edge_focus(span: dict[str, Any], side: str) -> tuple[float, float]:
+    pan = span["clip"].get("pan")
+    if pan is not None:
+        try:
+            p = parse_pan(pan, clip_dur=float(span["duration"]))
+            if p is not None:
+                return p["from"] if side == "start" else p["to"]
+        except ValueError:
+            pass
+    return parse_focus(span["clip"].get("focus")) or (0.5, 0.5)
+
+
+def build_transitions_preview(
+    media: Path, dur: float, fps: float, spans: Sequence[dict[str, Any]], out_img: Path, *, max_rows: int = 10,
+) -> str | None:
+    """Render 4-frame rows for pan clips (0/33/67/100%) and same-source focus seams (>=0.06); skip when static."""
+    if dur <= 0 or not spans or not has_tool("ffmpeg"):
+        return None
+    dt = 1.0 / max(1.0, float(fps or 25.0))
+    hi = max(0.0, dur - 0.5 * dt)
+    rows: list[list[float]] = []
+    for i, sp in enumerate(spans):
+        if i > 0 and str(spans[i - 1]["source"]) == str(sp["source"]):
+            f0, f1 = _span_edge_focus(spans[i - 1], "end"), _span_edge_focus(sp, "start")
+            if math.hypot(f1[0] - f0[0], f1[1] - f0[1]) >= 0.06:
+                seam = float(sp["timeline_start"])
+                p_start = float(spans[i - 1]["timeline_start"])
+                c_end = max(seam, float(sp["timeline_end"]) - dt)
+                rows.append([max(p_start, seam - 0.24), max(p_start, seam - dt), min(hi, seam + 0.002), min(hi, min(c_end, seam + 0.40))])
+        if sp["clip"].get("pan") is not None:
+            try:
+                p = parse_pan(sp["clip"].get("pan"), clip_dur=float(sp["duration"]))
+            except ValueError:
+                p = None
+            if p is not None:
+                p0 = min(hi, float(sp["timeline_start"]) + p["start_s"])
+                p1 = max(p0, min(hi, float(sp["timeline_start"]) + p["end_s"] - 0.5 * dt))
+                rows.append([p0, p0 + (p1 - p0) / 3.0, p0 + 2.0 * (p1 - p0) / 3.0, p1])
+    if not rows:
+        return None
+    rows = rows[:max_rows]
+    out_img.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="chk_trans_") as td:
+        tmp = Path(td)
+        idx = 0
+        for r in rows:
+            for t_s in r:
+                run_cmd(["ffmpeg", "-y", "-v", "error", "-ss", f"{max(0.0, t_s):.3f}", "-i", str(media),
+                         "-frames:v", "1", "-vf", "scale=240:-2", "-q:v", "3", str(tmp / f"f_{idx:03d}.jpg")], check=True)
+                idx += 1
+        run_cmd(["ffmpeg", "-y", "-v", "error", "-framerate", "1", "-i", str(tmp / "f_%03d.jpg"),
+                 "-vf", f"tile=4x{len(rows)}:padding=2:margin=2:color=black", "-frames:v", "1", "-q:v", "3", str(out_img)], check=True)
+    return str(out_img) if out_img.is_file() else None
+
+
+def probe_video_faces(
+    video_path: str | Path, *, cuts: Sequence[float] = (), duration_s: float = 0.0,
+    allow_download: bool = True, face_detector: Any = None, max_segments: int = 120,
+) -> dict[str, Any]:
+    """Upstream YuNet face hints per segment (`eye_cx`, `face_pair`) for probe.json (never called by render.py)."""
+    if duration_s <= 0:
+        return {"status": "unavailable", "warnings": ["non_positive_duration"], "segments": []}
+    if cuts:
+        bounds = [0.0, *(sorted(float(c) for c in cuts if 0.0 < float(c) < duration_s)), duration_s]
+        segs = [(bounds[i], bounds[i + 1]) for i in range(len(bounds) - 1) if bounds[i + 1] - bounds[i] >= 0.2]
+    else:
+        step = max(1.0, min(5.0, duration_s / 12.0))
+        segs = [(t, min(duration_s, t + step)) for t in [i * step for i in range(int(math.ceil(duration_s / step)))] if min(duration_s, t + step) - t >= 0.2]
+    if len(segs) > max_segments:
+        segs = [segs[int(i * len(segs) / max_segments)] for i in range(max_segments)]
+    out: list[dict[str, Any]] = []
+    warns: list[str] = []
+    for a, b in segs:
+        at = round((a + b) / 2.0, 3)
+        if face_detector is not None:
+            faces, fw = face_detector(video_path, at), []
+        else:
+            faces, fw = detect_faces_bgr_with_status(extract_bgr_frame(video_path, at), allow_download=allow_download)
+        if fw:
+            warns.extend(fw)
+            if not faces and any(w.startswith(("yunet_unavailable", "yunet_inference_failed")) for w in fw):
+                return {"status": "unavailable", "warnings": list(dict.fromkeys(warns)), "segments": []}
+        ranked = sorted(faces or (), key=lambda f: (float(f["bbox"][2]) * float(f["bbox"][3]), float(f.get("score") or 0.0)), reverse=True)
+        eye_cx = round(float(ranked[0]["eye_center"][0]), 4) if ranked else None
+        eye_cy = round(float(ranked[0]["eye_center"][1]), 4) if ranked else None
+        pair = sorted(ranked[:2], key=lambda f: float(f["eye_center"][0])) if len(ranked) >= 2 else []
+        face_pair = [round(float(pair[0]["eye_center"][0]), 4), round(float(pair[1]["eye_center"][0]), 4)] if pair else None
+        out.append({"in": round(a, 3), "out": round(b, 3), "at_s": at, "face_count": len(ranked), "eye_cx": eye_cx, "eye_cy": eye_cy, "face_pair": face_pair})
+    return {"status": "ok", "warnings": list(dict.fromkeys(warns)), "segments": out}

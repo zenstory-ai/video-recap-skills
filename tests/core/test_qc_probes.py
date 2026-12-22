@@ -307,3 +307,45 @@ def test_rendered_flash_tracks_frame_rate_across_layouts(tmp_path, require_ffmpe
         total, runs = scan_frame_changes(movie, fps, [], 2)
         assert total == round(2 * fps)
         assert runs == [(start, end, "rendered_flash")]
+
+
+def test_deterministic_structural_checks_cold_open_hollow_short_clip_and_subtitles() -> None:
+    import _common
+    import _subtitles
+
+    # 1. Cold-open hook [10.0, 14.0] hollowed out in body [2.0, 10.4] -> [13.5, 22.0] (<= 1.0s tol)
+    spans_hollow = [
+        {"id": "hook", "source": "s1", "in": 10.0, "out": 14.0, "duration": 4.0, "speed": 1.0, "timeline_start": 0.0, "timeline_end": 4.0, "clip": {}},
+        {"id": "b1", "source": "s1", "in": 2.0, "out": 10.4, "duration": 8.4, "speed": 1.0, "timeline_start": 4.0, "timeline_end": 12.4, "clip": {}},
+        {"id": "b2", "source": "s1", "in": 13.5, "out": 22.0, "duration": 8.5, "speed": 1.0, "timeline_start": 12.4, "timeline_end": 20.9, "clip": {}},
+    ]
+    h_hollow = _common.check_cold_open_hollow(spans_hollow)
+    assert len(h_hollow) == 1 and h_hollow[0]["code"] == "cold_open_body_hollow"
+    assert h_hollow[0]["clip_ids"] == ["hook", "b1", "b2"]
+
+    # Non-hollow continuous body (replays hook in context or skips a different scene) -> 0 hints.
+    spans_ok = [spans_hollow[0], spans_hollow[1], {**spans_hollow[2], "in": 10.4, "out": 22.0}]
+    assert _common.check_cold_open_hollow(spans_ok) == []
+
+    # 2. Short flash clip boundary (< 0.24s flagged; >= 0.24s clear).
+    tl_short = {"schema_version": 3, "canvas": {"fps": "25"}, "sources": {"s1": "ep1.mp4"}}
+    spans_short = [
+        {"id": "ok1", "source": "s1", "in": 0.0, "out": 0.25, "duration": 0.25, "speed": 1.0, "timeline_start": 0.0, "timeline_end": 0.25, "clip": {}},
+        {"id": "fl1", "source": "s1", "in": 5.0, "out": 5.22, "duration": 0.22, "speed": 1.0, "timeline_start": 0.25, "timeline_end": 0.47, "clip": {}},
+    ]
+    sh_hints = _qc_probes.probe_flash_and_residual(spans_short, tl_short)
+    assert [h["clip_id"] for h in sh_hints if h["code"] == "flash_frame_short_clip"] == ["fl1"]
+
+    # 3. Subtitle long gap (> 12s in active speech/narration) and final subtitle < 40ms truncation without terminal punct.
+    tl_sub = {"audio": {"narration": [{"id": "n1", "at": 0.0, "duration": 18.0}]}}
+    spans_sub = [{"id": "v1", "source": "s1", "in": 0.0, "out": 18.0, "timeline_start": 0.0, "timeline_end": 18.0, "clip": {"audio": "keep"}}]
+    subs_bad = [{"start": 0.2, "end": 2.0, "text": "开篇第一句。"}, {"start": 16.5, "end": 17.98, "text": "话没说完就"}]
+    sub_hints = _subtitles.check_subtitle_structure(subs_bad, 18.0, tl_sub, spans_sub)
+    sub_codes = {h["code"] for h in sub_hints}
+    assert {"subtitle_long_gap", "subtitle_tail_truncated"} <= sub_codes
+
+    # Terminal punctuation or >= 40ms margin clears tail truncation; pure muted montage with no narration skips long-gap.
+    subs_clean = [{"start": 0.2, "end": 2.0, "text": "第一句。"}, {"start": 8.0, "end": 17.98, "text": "完整收尾。"}]
+    assert _subtitles.check_subtitle_structure(subs_clean, 18.0, tl_sub, spans_sub) == []
+    spans_montage = [{"id": "m1", "source": "s1", "in": 0.0, "out": 20.0, "timeline_start": 0.0, "timeline_end": 20.0, "clip": {"audio": "mute"}}]
+    assert _subtitles.check_subtitle_structure([], 20.0, {"audio": {}}, spans_montage) == []

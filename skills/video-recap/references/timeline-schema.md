@@ -8,7 +8,7 @@
   "meta": {"title": "Demo", "language": "zh", "voice": {"engine": "local", "voice_id": "default", "consent": "synthetic"}},
   "canvas": {"width": 1080, "height": 1920, "fps": "30000/1001", "backdrop": {"kind": "blur", "blur_sigma": 20}, "viewport": {"x": 0, "y": 0.18, "w": 1, "h": 0.56, "fit": "cover"}},
   "sources": {"s1": "ep1.mp4", "bgm1": "bgm.mp3", "sfx1": "hit.wav", "k1": "k1.png"},
-  "video": [{"id": "v1", "source": "s1", "in": 12.4, "out": 18.2, "crop": {"x": 420, "y": 0, "w": 608, "h": 1080}, "focus": [0.5, 0.35], "reframe_hint": {"keep": "auto", "crop_bottom": 0.11, "locked": false}, "same_camera_join": false, "speaker": "A", "role": "main", "locked": false, "color": {"dehaze_luma": 0.08}, "audio": "keep", "audio_gain": 1.0, "keep_windows": [[13.1, 15.0]]}],
+  "video": [{"id": "v1", "source": "s1", "in": 12.4, "out": 18.2, "crop": {"x": 420, "y": 0, "w": 608, "h": 1080}, "focus": [0.5, 0.35], "pan": {"from": [0.35, 0.35], "to": [0.65, 0.35], "start_s": 0.4, "end_s": 2.4}, "reframe_hint": {"keep": "auto", "crop_bottom": 0.11}, "same_camera_join": false, "speaker": "A", "role": "main", "locked": false, "color": {"dehaze_luma": 0.08}, "audio": "keep", "keep_windows": [[13.1, 15.0]]}],
   "audio": {
     "narration": [{"id": "n1", "at": 0.3, "file": "n1.wav", "text": "2026开篇", "spoken_text": "二零二六开篇", "gain": 1.0, "duration": 2.75}],
     "bgm": [{"id": "b1", "source": "bgm1", "in": 0, "at": 0, "out": 42, "loop": true, "gain": 0.25, "fade_in": 0.3, "fade_out": 1.5}],
@@ -23,6 +23,6 @@
 
 ## 约定与 `check.json`
 
-- `in/out`/`keep_windows`/`audio_in` 为源秒数，余为成片秒数；`audio_source`/`audio_in` 支持分离人声与 J/L-Cut 反应镜（`role: "reaction_insert"`）；`locked: true` 防覆盖；`color.dehaze_luma`（0–0.35）仅校亮度不动色相。
-- `focus` 为源（或 `crop` 后）归一化坐标，`cover` 居中并导出剪映 `scale`/`transform`/`crop`；`overlays[].kinetic` 供 PNG/剪映/Remotion 共用；混排旁白/原声默认暖黄/白双色，ASS 兼容 RTL 与多语断行。
-- `check.json` 含 `ok`、物理体检 `checks`、`review_hints` 与 `limitations`；`--inspect-dir` 产出 `report.html`（`--compare` A/B 盲评）。
+- `in/out`/`keep_windows`/`audio_in` 为源秒，余为成片秒；`audio_source`/`audio_in` 支持分离人声与 J/L-Cut（`role: "reaction_insert"`）；`locked` 防覆盖；`color.dehaze_luma`（0–0.35）仅校亮度。
+- `focus` 归一化居中；可选 `pan`（段内秒 `end_s-start_s>=0.35s`）做 smoothstep 缓移；`overlays[].kinetic` 跨 PNG/剪映/Remotion；ASS 支持双色与 RTL。
+- `check.json` 含 `ok`、`checks`、`review_hints` 与 `limitations`；`--inspect-dir` 产出 `report.html`、`transitions_preview.jpg` 与 `audio_qa_16k.wav`。

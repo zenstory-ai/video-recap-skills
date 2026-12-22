@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import re
+import statistics
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Sequence
 
 __all__ = [
+    "align_cues_with_words",
+    "check_subtitle_structure",
     "parse_srt",
     "wrap_subtitle_text",
     "write_ass",
@@ -300,3 +303,149 @@ def write_ass(
 
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return out
+
+
+_SENTENCE_END_PUNCT = frozenset("。！？!?.…؟۔")
+_ALIGN_NORM_RE = re.compile(r"[^\w\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+", re.UNICODE)
+
+
+def _merge_spans(intervals: Sequence[tuple[float, float]], *, bridge_s: float = 0.5) -> list[tuple[float, float]]:
+    ordered = sorted((a, b) for a, b in intervals if b > a)
+    merged: list[tuple[float, float]] = []
+    for a, b in ordered:
+        if merged and a <= merged[-1][1] + bridge_s:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    return merged
+
+
+def check_subtitle_structure(
+    subs: Sequence[dict[str, Any]], dur: float, timeline: dict[str, Any], spans: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Flag >12s subtitle gaps inside dialogue/narration zones and <40ms truncated final subtitles."""
+    hints: list[dict[str, Any]] = []
+    zones_raw: list[tuple[float, float]] = []
+    for n in (timeline.get("audio") or {}).get("narration") or ():
+        at, nd = float(n.get("at", 0.0)), float(n.get("duration") or 0.0)
+        if nd > 0:
+            zones_raw.append((max(0.0, at), min(dur, at + nd)))
+    for sp in spans:
+        c = sp.get("clip") or {}
+        if str(c.get("audio", "keep")).lower() != "mute" and float(c.get("audio_gain", 1.0)) > 0:
+            zones_raw.append((max(0.0, float(sp["timeline_start"])), min(dur, float(sp["timeline_end"]))))
+    if not zones_raw and subs and dur > 0:
+        zones_raw.append((0.0, dur))
+    sub_spans = _merge_spans([(float(s["start"]), float(s["end"])) for s in subs if float(s["end"]) > float(s["start"])], bridge_s=0.05)
+    for z0, z1 in _merge_spans(zones_raw, bridge_s=0.5):
+        if z1 - z0 <= 12.0:
+            continue
+        cursor = z0
+        for s0, s1 in sub_spans:
+            if s1 <= cursor:
+                continue
+            if s0 >= z1:
+                break
+            if s0 - cursor > 12.0:
+                hints.append({"check": "subtitle_and_timing", "code": "subtitle_long_gap", "start_s": round(cursor, 3), "end_s": round(s0, 3), "duration_s": round(s0 - cursor, 3), "at_s": round(cursor, 3), "detail": f"对白/解说区 {cursor:.2f}–{s0:.2f}s 连续 {s0 - cursor:.1f}s 无字幕（>12s）"})
+            cursor = max(cursor, min(z1, s1))
+        if z1 - cursor > 12.0:
+            hints.append({"check": "subtitle_and_timing", "code": "subtitle_long_gap", "start_s": round(cursor, 3), "end_s": round(z1, 3), "duration_s": round(z1 - cursor, 3), "at_s": round(cursor, 3), "detail": f"对白/解说区 {cursor:.2f}–{z1:.2f}s 连续 {z1 - cursor:.1f}s 无字幕（>12s）"})
+    if subs and dur > 0:
+        last = subs[-1]
+        l_end, l_txt = float(last["end"]), str(last.get("text") or "").strip()
+        gap_s = dur - l_end
+        if l_txt and gap_s < 0.04 and l_txt[-1] not in _SENTENCE_END_PUNCT:
+            hints.append({"check": "subtitle_and_timing", "code": "subtitle_tail_truncated", "index": len(subs) - 1, "end_s": round(l_end, 3), "video_end_s": round(dur, 3), "gap_ms": round(gap_s * 1000.0, 1), "at_s": round(float(last["start"]), 3), "detail": f"末条字幕距片尾仅 {gap_s * 1000.0:.0f}ms（<40ms）且无句末标点，疑似末句截尾"})
+    return hints
+
+
+def _norm_tokens(text: str) -> set[str]:
+    clean = _ALIGN_NORM_RE.sub(" ", text.lower()).strip()
+    toks = set(clean.split())
+    cjk = {ch for ch in clean if "\u4e00" <= ch <= "\u9fff" or "\u3040" <= ch <= "\u30ff" or "\uac00" <= ch <= "\ud7af"}
+    return toks | cjk
+
+
+def align_cues_with_words(
+    cues: Sequence[dict[str, Any]], words: Sequence[dict[str, Any]], *, max_shift_s: float = 1.5,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Align external manual SRT cues to Whisper word timestamps (handles both same-language and foreign dubs)."""
+    w_list = sorted(
+        [{"start": float(w["start"]), "end": float(w["end"]), "word": str(w.get("word") or w.get("text") or "").strip()}
+         for w in words if float(w.get("end") or 0) > float(w.get("start") or 0)],
+        key=lambda x: x["start"],
+    )
+    if not cues or not w_list:
+        return [dict(c) for c in cues], {"requested": True, "applied": False, "reason": "no_words", "aligned_cues": 0, "total_cues": len(cues)}
+
+    def _pick_span(c0: float, c1: float, c_toks: set[str], lo: float, hi: float) -> tuple[float, float, list[dict[str, Any]]] | None:
+        cand = [w for w in w_list if w["end"] >= lo and w["start"] <= hi]
+        if not cand:
+            return None
+        if c_toks:
+            best_score, best_pair = 0.0, None
+            c_mid = (c0 + c1) / 2.0
+            for i in range(len(cand)):
+                acc: set[str] = set()
+                for j in range(i, min(len(cand), i + 28)):
+                    acc |= _norm_tokens(cand[j]["word"])
+                    inter = len(acc & c_toks)
+                    if not inter:
+                        continue
+                    dice = 2.0 * inter / max(1, len(acc) + len(c_toks))
+                    dist_pen = 0.08 * abs((cand[i]["start"] + cand[j]["end"]) / 2.0 - c_mid)
+                    score = dice - dist_pen
+                    if dice >= 0.25 and score > best_score:
+                        best_score, best_pair = score, (i, j)
+            if best_pair is not None:
+                i, j = best_pair
+                return cand[i]["start"], cand[j]["end"], cand[i : j + 1]
+        # Cross-lingual / dubbed fallback: group nearby words into contiguous utterances and pick closest overlap.
+        utts: list[list[dict[str, Any]]] = []
+        for w in cand:
+            if utts and w["start"] - utts[-1][-1]["end"] <= 0.35:
+                utts[-1].append(w)
+            else:
+                utts.append([w])
+        best_u = min(utts, key=lambda u: abs((u[0]["start"] + u[-1]["end"]) / 2.0 - (c0 + c1) / 2.0))
+        return best_u[0]["start"], best_u[-1]["end"], best_u
+
+    probe_shifts: list[float] = []
+    for idx, c in enumerate(cues):
+        c0, c1 = float(c["start"]), float(c["end"])
+        m = _pick_span(c0, c1, _norm_tokens(str(c.get("text") or "")), c0 - max_shift_s, c1 + max_shift_s)
+        if m and abs(m[0] - c0) <= max_shift_s and abs(m[1] - c1) <= max_shift_s:
+            probe_shifts.append((m[0] - c0 + m[1] - c1) / 2.0)
+    g_shift = statistics.median(probe_shifts) if len(probe_shifts) >= 3 else 0.0
+    if abs(g_shift) < 0.08:
+        g_shift = 0.0
+
+    aligned: list[dict[str, Any]] = []
+    s_shifts: list[float] = []
+    e_shifts: list[float] = []
+    prev_end = 0.0
+    for idx, c in enumerate(cues):
+        c0, c1 = float(c["start"]), float(c["end"])
+        s_c0, s_c1 = c0 + g_shift, c1 + g_shift
+        nxt_c0 = float(cues[idx + 1]["start"]) + g_shift if idx + 1 < len(cues) else None
+        lo = max(prev_end, s_c0 - 0.55)
+        hi = min(s_c1 + 0.55, (s_c1 + nxt_c0) / 2.0 + 0.15) if nxt_c0 is not None else s_c1 + 0.55
+        m = _pick_span(s_c0, s_c1, _norm_tokens(str(c.get("text") or "")), lo, hi)
+        item = dict(c)
+        if m and abs(m[0] - c0) <= max_shift_s and abs(m[1] - c1) <= max_shift_s:
+            ns = max(prev_end, round(m[0], 4))
+            ne = round(m[1], 4)
+            if ne > ns + 0.08:
+                item["start"], item["end"], item["words"] = ns, ne, m[2]
+                s_shifts.append(ns - c0)
+                e_shifts.append(ne - c1)
+        prev_end = float(item["end"])
+        aligned.append(item)
+    stats = {
+        "requested": True, "applied": bool(s_shifts), "aligned_cues": len(s_shifts), "total_cues": len(cues),
+        "global_shift_s": round(g_shift, 4),
+        "median_start_shift_s": round(statistics.median(s_shifts), 4) if s_shifts else 0.0,
+        "median_end_shift_s": round(statistics.median(e_shifts), 4) if e_shifts else 0.0,
+    }
+    return aligned, stats

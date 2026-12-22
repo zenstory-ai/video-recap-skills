@@ -15,6 +15,7 @@ from typing import Any, Sequence
 
 __all__ = [
     "canvas_cover_aspect",
+    "check_cold_open_hollow",
     "color_tag_args",
     "cover_crop_filter",
     "filter_script_args",
@@ -25,6 +26,7 @@ __all__ = [
     "output_color_tags",
     "parse_focus",
     "parse_fps",
+    "parse_pan",
     "probe_media",
     "resolve_source",
     "run_cmd",
@@ -185,6 +187,29 @@ def parse_focus(focus: Any) -> tuple[float, float] | None:
     return (max(0.0, min(1.0, fx)), max(0.0, min(1.0, fy))) if math.isfinite(fx) and math.isfinite(fy) else None
 
 
+def parse_pan(pan: Any, clip_dur: float | None = None) -> dict[str, Any] | None:
+    """Validate optional `video[].pan` (`from`/`to` `[cx,cy]`, clip-relative `start_s`/`end_s` >= 0.35s)."""
+    if pan is None:
+        return None
+    if not isinstance(pan, dict):
+        raise ValueError("pan must be an object with 'from' and 'to' [cx, cy] coordinates")
+    p_from, p_to = parse_focus(pan.get("from")), parse_focus(pan.get("to"))
+    if p_from is None or p_to is None:
+        raise ValueError("pan requires valid numeric 'from' and 'to' [cx, cy] coordinates")
+    try:
+        t0 = float(pan.get("start_s", 0.0))
+        t1 = float(clip_dur if pan.get("end_s") is None and clip_dur is not None else pan["end_s"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("pan requires numeric 'start_s' and 'end_s' (clip-relative seconds)") from exc
+    if not (math.isfinite(t0) and math.isfinite(t1)) or t0 < 0.0 or t1 <= t0:
+        raise ValueError(f"pan requires 0 <= start_s < end_s, got [{t0}, {t1}]")
+    if t1 - t0 < 0.35 - 1e-6:
+        raise ValueError(f"pan duration {t1 - t0:.3f}s is shorter than minimum 0.35s")
+    if clip_dur is not None and (t0 >= clip_dur or t1 > clip_dur + 0.15):
+        raise ValueError(f"pan window [{t0:.3f}, {t1:.3f}] exceeds clip duration {clip_dur:.3f}s")
+    return {"from": p_from, "to": p_to, "start_s": t0, "end_s": min(t1, clip_dur) if clip_dur is not None else t1}
+
+
 def cover_crop_filter(aspect_ratio: float, focus: Any = None) -> str:
     """Crop source frame to `aspect_ratio` centering the window on normalized subject `focus` `[cx, cy]`."""
     fx, fy = parse_focus(focus) or (0.5, 0.5)
@@ -196,15 +221,52 @@ def cover_crop_filter(aspect_ratio: float, focus: Any = None) -> str:
     )
 
 
-def fit_scale_filter(tw: int, th: int, fit: str, focus: Any = None) -> str:
-    """Build ffmpeg scale+crop/pad filter for `contain` or subject-centered `cover` framing."""
+def fit_scale_filter(tw: int, th: int, fit: str, focus: Any = None, *, pan: Any = None, clip_dur: float | None = None) -> str:
+    """Build ffmpeg scale+crop/pad filter for `contain` or `cover` (static `focus` or smoothstep `pan`)."""
     if str(fit or "contain") == "cover":
+        p = parse_pan(pan, clip_dur=clip_dur)
+        if p is not None:
+            (fx0, fy0), (fx1, fy1), t0, t1 = p["from"], p["to"], p["start_s"], p["end_s"]
+            dur = max(0.35, t1 - t0)
+            u = f"clip((t-{t0:.4f})/{dur:.4f}\\,0\\,1)"
+            s = f"pow({u}\\,2)*(3-2*{u})"
+            cx = f"{fx0:.4f}" if abs(fx1 - fx0) < 1e-6 else f"({fx0:.4f}+({fx1 - fx0:.4f})*{s})"
+            cy = f"{fy0:.4f}" if abs(fy1 - fy0) < 1e-6 else f"({fy0:.4f}+({fy1 - fy0:.4f})*{s})"
+            return (
+                f"scale={tw}:{th}:force_original_aspect_ratio=increase,"
+                f"crop={tw}:{th}:min(iw-ow\\,max(0\\,iw*{cx}-ow/2)):min(ih-oh\\,max(0\\,ih*{cy}-oh/2)),setsar=1"
+            )
         fx, fy = parse_focus(focus) or (0.5, 0.5)
         return (
             f"scale={tw}:{th}:force_original_aspect_ratio=increase,"
             f"crop={tw}:{th}:min(iw-ow\\,max(0\\,iw*{fx:.3f}-ow/2)):min(ih-oh\\,max(0\\,ih*{fy:.3f}-oh/2)),setsar=1"
         )
     return f"scale={tw}:{th}:force_original_aspect_ratio=decrease,pad={tw}:{th}:(ow-iw)/2:(oh-ih)/2,setsar=1"
+
+
+def check_cold_open_hollow(spans: Sequence[dict[str, Any]], *, tol_s: float = 1.0) -> list[dict[str, Any]]:
+    """Detect when body clips `[*, a] -> [b, *]` skip the exact cold-open hook span `video[0]` `[a, b]`."""
+    if len(spans) < 3:
+        return []
+    hook = spans[0]
+    h_src, a, b = str(hook["source"]), float(hook["in"]), float(hook["out"])
+    if b - a < 0.5:
+        return []
+    hints: list[dict[str, Any]] = []
+    for i in range(1, len(spans) - 1):
+        prev, cur = spans[i], spans[i + 1]
+        if str(prev["source"]) != h_src or str(cur["source"]) != h_src:
+            continue
+        p_out, c_in = float(prev["out"]), float(cur["in"])
+        if c_in > p_out - 0.1 and abs(p_out - a) <= tol_s and abs(c_in - b) <= tol_s:
+            hints.append({
+                "check": "visual_health", "code": "cold_open_body_hollow",
+                "clip_ids": [hook["id"], prev["id"], cur["id"]],
+                "hook_range": [round(a, 3), round(b, 3)], "body_gap": [round(p_out, 3), round(c_in, 3)],
+                "at_s": round(float(cur["timeline_start"]), 3),
+                "detail": f"正文 {prev['id']}→{cur['id']} 在 [{p_out:.2f}s, {c_in:.2f}s] 原位跳过冷开场钩子 {hook['id']} [{a:.2f}s, {b:.2f}s]，疑似叙事挖空",
+            })
+    return hints
 
 
 def canvas_cover_aspect(timeline: dict[str, Any]) -> float | None:

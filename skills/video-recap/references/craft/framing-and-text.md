@@ -5,12 +5,11 @@
 ## 1. 横转竖与主体 `focus` 原则
 
 - **VLM 定语义，几何保人物**：先看 `frames.py` 定向抽图决定每段保谁（单人特写/双人对称/动作主体）以及何时按原片切点硬切换窗；`focus` 是主体在源画面（或 `crop` 后画面）的归一化坐标 `[cx, cy]`（左上 `(0,0)`），`fit="cover"` 将其居中并贴边防黑边。
-- **防切脸、防跳窗、禁乱推近**：
-  - 优先近景/中近景，人物眼睛置于画幅中上部，绝不切半脸、切后脑或留在暗脸/闭眼帧；
-  - 双人正反打按原片切点拆段各自设 `focus`，双人同框近景注意对称保护，无脸空镜防锁死虚焦前景；
-  - **同机位删气口跳接与跨镜重返保持一致的 `crop`/`focus`**，严防人物左右瞬跳；
-  - 默认禁止非必要硬推近（仅留去底栏硬字幕或避边缘烧字所需）与镜头内平滑横移，杜绝画面忽大忽小和人物漂移。
-- 用 `reframe.py timeline.json --probe media/probe.json [--split-on-cuts] --out timeline.json` 做 YuNet 双眼居中 + ONNX YOLOX-s 头肩精修（人工微调后的镜头标 `locked: true` 防覆盖），再用 `frames.py --timeline timeline.json --out out/reframe_preview.jpg` 预览全片。
+- **横转竖三手法由 Agent 自主选择**：
+  - **定镜 `focus`**：静态单人/近景直接设 `[cx, cy]`，优先近景/中近景、眼睛置于画幅中上部，绝不切半脸、切后脑或留在暗脸/闭眼帧；
+  - **缓移 `pan`**：单镜内人物明显走位或双人对话需自然过渡时，可设 `pan: {"from": [cx0, cy0], "to": [cx1, cy1], "start_s": ..., "end_s": ...}`（`end_s - start_s >= 0.35s`，渲染期用 smoothstep 缓入缓出，无机械事后覆盖）；
+  - **拆段换窗**：双人正反打按原片切点拆段各自设 `focus`，同机位删气口跳接与跨镜重返保持一致 `crop`/`focus` 防左右瞬跳，非必要不硬推近。
+- **裁后接缝必亲眼复核**：上游可选 `probe.py --faces` 获取每段 YuNet `eye_cx` 与双人 `face_pair` 参考（严禁进入 `render.py`），或用 `reframe.py` 辅助（人工精修标 `locked: true`）；交付前跑 `check.py --inspect-dir`，**若产出 `transitions_preview.jpg`（含所有 `pan` 段起/33%/67%/止及同源相邻换 `focus >= 0.06` 接缝 4 连帧），必须打开亲眼核对无突跳、未切后脑勺/虚焦/切眼再交付**。
 - **安全去雾不动色相**：遇灰蒙素材仅可用 `color.dehaze_luma`（如 `0.06–0.12`）微调亮度黑电平对比度，**严禁改色相或拉高饱和度**，保护肤色自然。
 - **封面四标准**：从 `cover_candidates.jpg` 择优——**一眼认得出主角、表情有情绪张力、居中不切脸、明亮清晰不糊不暗**。
 
