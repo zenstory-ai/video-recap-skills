@@ -19,7 +19,7 @@ from _audio import (
 )
 from _common import (
     color_tag_args, filter_script_args, fit_scale_filter, frame_count, has_tool, load_json,
-    parse_fps, probe_media, resolve_source, run_cmd, timeline_video_spans,
+    parse_fps, parse_pan, probe_media, resolve_source, run_cmd, timeline_video_spans,
 )
 from _subtitles import write_ass, write_srt
 
@@ -89,6 +89,7 @@ def validate_timeline_physical(timeline: dict[str, Any], *, base_dir: Path | Non
             raise ValueError(f"Clip {span['id']} sets speed {span['speed']}: only muted clips can change speed")
         if span["in"] < 0 or span["out"] > source_info[key]["duration_s"] + 0.15:
             raise ValueError(f"Clip {span['id']} [{span['in']}, {span['out']}] exceeds source duration {source_info[key]['duration_s']:.3f}s")
+        parse_pan(span["clip"].get("pan"), clip_dur=span["duration"])
         aref, _ = clip_audio_ref(span)
         if aref != span["source"]:
             akey = str(resolve_source(timeline, aref, base_dir))
@@ -141,19 +142,19 @@ def _clip_vfilter(label_in: str, label_out: str, span: dict[str, Any], sinfo: di
     core = f"trim=start={t_in:.6f}:end={t_out:.6f},setpts=(PTS-STARTPTS){slow},fps={fps_str},tpad=stop_mode=clone:stop=-1,trim=end_frame={n_frames},setpts=PTS-STARTPTS"
     bkind = str((backdrop or {}).get("kind") or "none")
     fit_mode = str((viewport or {}).get("fit") or "contain")
-    focus = span["clip"].get("focus")
+    focus, pan, cdur = span["clip"].get("focus"), span["clip"].get("pan"), span["duration"]
 
     if bkind in {"blur", "color"} and viewport:
         tag = label_out.strip("[]")
         vx, vy = int(round(float(viewport.get("x", 0.0)) * cw)), int(round(float(viewport.get("y", 0.0)) * ch))
         vw, vh = _even(float(viewport.get("w", 1.0)) * cw), _even(float(viewport.get("h", 1.0)) * ch)
-        fg = f"{crop_f}{dehaze_f}{fit_scale_filter(vw, vh, fit_mode, focus)},{cf}"
+        fg = f"{crop_f}{dehaze_f}{fit_scale_filter(vw, vh, fit_mode, focus, pan=pan, clip_dur=cdur)},{cf}"
         if bkind == "blur":
             sigma = float(backdrop.get("blur_sigma", 20))
             return f"{label_in}{core},split=2[{tag}_bs][{tag}_fs];[{tag}_bs]scale={cw}:{ch}:force_original_aspect_ratio=increase,crop={cw}:{ch},boxblur={sigma:.1f}:2,setsar=1,{cf}[{tag}_bg];[{tag}_fs]{fg}[{tag}_fg];[{tag}_bg][{tag}_fg]overlay={vx}:{vy}:shortest=1,{_BT709_SETPARAMS}{label_out}"
         col, qd = str(backdrop.get("color") or "#000000"), n_frames / float(parse_fps(fps_str))
         return f"color=c={col}:s={cw}x{ch}:r={fps_str}:d={qd:.6f},format=yuv420p[{tag}_bg];{label_in}{core},{fg}[{tag}_fg];[{tag}_bg][{tag}_fg]overlay={vx}:{vy}:shortest=1,{_BT709_SETPARAMS}{label_out}"
-    return f"{label_in}{core},{crop_f}{dehaze_f}{fit_scale_filter(cw, ch, fit_mode, focus)},{cf},{_BT709_SETPARAMS}{label_out}"
+    return f"{label_in}{core},{crop_f}{dehaze_f}{fit_scale_filter(cw, ch, fit_mode, focus, pan=pan, clip_dur=cdur)},{cf},{_BT709_SETPARAMS}{label_out}"
 
 
 def _overlay_filters(cur_v: str, overlays: Sequence[dict[str, Any]], tl: dict[str, Any], base_dir: Path | None,

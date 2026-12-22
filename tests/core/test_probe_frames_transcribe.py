@@ -250,3 +250,80 @@ def test_probe_preflight_surfaces_missing_subtitles_tts_remotion_and_bgm(monkeyp
     assert saved["sources"] == []
     assert any(r["code"] == "missing_ffmpeg_ffprobe" and r["severity"] == "blocker" for r in saved["preflight"]["risks"])
     assert "preflight:" in capsys.readouterr().err
+
+
+def test_transcribe_srt_align_fixes_offset_and_degrades_gracefully(monkeypatch, tmp_path: Path) -> None:
+    import _subtitles
+
+    # Same-language +0.35s manual offset and cross-lingual foreign-dub +0.30s offset.
+    same_cues = [
+        {"start": 1.35, "end": 2.55, "text": "Hello world today"},
+        {"start": 4.35, "end": 5.35, "text": "Second line here"},
+        {"start": 7.35, "end": 8.45, "text": "Final remark"},
+    ]
+    whisper_words = [
+        {"start": 1.00, "end": 1.30, "word": "Hello"}, {"start": 1.32, "end": 1.75, "word": "world"}, {"start": 1.78, "end": 2.20, "word": "today"},
+        {"start": 4.00, "end": 4.35, "word": "Second"}, {"start": 4.38, "end": 4.65, "word": "line"}, {"start": 4.68, "end": 5.00, "word": "here"},
+        {"start": 7.00, "end": 7.45, "word": "Final"}, {"start": 7.48, "end": 8.10, "word": "remark"},
+    ]
+    aligned, meta = _subtitles.align_cues_with_words(same_cues, whisper_words)
+    assert meta["applied"] is True and meta["aligned_cues"] == 3
+    assert aligned[0]["start"] == pytest.approx(1.0, abs=0.02) and aligned[0]["end"] == pytest.approx(2.2, abs=0.02)
+    assert aligned[1]["start"] == pytest.approx(4.0, abs=0.02) and aligned[2]["end"] == pytest.approx(8.1, abs=0.02)
+
+    dub_cues = [
+        {"start": 1.30, "end": 2.50, "text": "你好世界"},
+        {"start": 4.30, "end": 5.30, "text": "第二句台词"},
+        {"start": 7.30, "end": 8.40, "text": "最后一句"},
+    ]
+    dub_aligned, dub_meta = _subtitles.align_cues_with_words(dub_cues, whisper_words)
+    assert dub_meta["applied"] is True and dub_meta["aligned_cues"] == 3
+    assert dub_aligned[0]["start"] == pytest.approx(1.0, abs=0.02) and dub_aligned[2]["end"] == pytest.approx(8.1, abs=0.02)
+
+    # End-to-end transcribe_media(..., align=True) with mocked probe + local whisper.
+    fake_vid = tmp_path / "dub.mp4"
+    fake_vid.write_bytes(b"")
+    srt_p = tmp_path / "dub.srt"
+    srt_p.write_text("1\n00:00:01,300 --> 00:00:02,500\n你好世界\n\n2\n00:00:04,300 --> 00:00:05,300\n第二句\n\n3\n00:00:07,300 --> 00:00:08,400\n最后一句\n", encoding="utf-8")
+    monkeypatch.setattr(transcribe, "probe_media", lambda _p: {"has_audio": True, "duration_s": 10.0, "subtitle_streams": []})
+    monkeypatch.setattr(transcribe, "_try_local_whisper", lambda _m, _l, word_timestamps=False: ("local:whisper", [{"id": 1, "start": 1.0, "end": 8.1, "text": "", "words": whisper_words}]) if word_timestamps else None)
+    res = transcribe.transcribe_media(fake_vid, srt_path=srt_p, align=True)
+    assert res["status"] == "ok" and res["provider"].startswith("srt+aligned(")
+    assert res["alignment"]["applied"] is True
+    assert res["segments"][0]["start"] == pytest.approx(1.0, abs=0.02)
+
+    # Graceful fallback when local whisper is absent.
+    monkeypatch.setattr(transcribe, "_try_local_whisper", lambda _m, _l, word_timestamps=False: None)
+    res_no_w = transcribe.transcribe_media(fake_vid, srt_path=srt_p, align=True)
+    assert res_no_w["provider"] == "srt" and res_no_w["alignment"]["applied"] is False
+    assert res_no_w["segments"][0]["start"] == pytest.approx(1.3, abs=0.02)
+
+
+def test_probe_faces_outputs_eye_cx_and_face_pair_and_render_stays_vision_free(monkeypatch, tmp_path: Path) -> None:
+    import ast
+
+    fake_vid = tmp_path / "scene.mp4"
+    fake_vid.write_bytes(b"")
+    monkeypatch.setattr(probe, "probe_media", lambda _p: {"path": str(fake_vid), "has_video": True, "has_audio": False, "duration_s": 6.0, "width": 1280, "height": 720, "subtitle_streams": []})
+
+    def fake_detector(_path, at_s: float):
+        if at_s < 3.0:
+            return [{"bbox": [0.2, 0.2, 0.15, 0.2], "score": 0.95, "eye_center": [0.275, 0.30]}]
+        return [
+            {"bbox": [0.65, 0.2, 0.14, 0.2], "score": 0.92, "eye_center": [0.72, 0.31]},
+            {"bbox": [0.20, 0.2, 0.16, 0.2], "score": 0.96, "eye_center": [0.28, 0.29]},
+        ]
+
+    payload = probe.probe_sources([fake_vid], scenes=False, faces=True, face_detector=fake_detector)
+    f_info = payload["sources"][0]["faces"]
+    assert f_info["status"] == "ok" and len(f_info["segments"]) >= 2
+    assert f_info["segments"][0]["eye_cx"] == 0.275 and f_info["segments"][0]["face_pair"] is None
+    assert f_info["segments"][-1]["eye_cx"] == 0.28 and f_info["segments"][-1]["face_pair"] == [0.28, 0.72]
+
+    # Architecture red line: render.py must never import _vision.
+    render_src = (Path(__file__).resolve().parents[2] / "skills" / "video-recap" / "scripts" / "render.py").read_text(encoding="utf-8")
+    tree = ast.parse(render_src)
+    imported = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names} | {
+        n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module
+    }
+    assert "_vision" not in imported

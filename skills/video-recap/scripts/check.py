@@ -17,13 +17,13 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from _audio import measure_loudness
-from _common import canvas_cover_aspect, has_tool, load_json, parse_fps, probe_media, resolve_source, run_cmd, save_json, timeline_video_spans
+from _common import canvas_cover_aspect, check_cold_open_hollow, has_tool, load_json, parse_fps, probe_media, resolve_source, run_cmd, save_json, timeline_video_spans
 from _qc_probes import (
     build_qa_report_html, check_cover_candidates, compare_with_reference, probe_border_bars,
     probe_flash_and_residual, probe_motion_and_luma, probe_portrait_and_mouth, probe_speech_tail_and_offset,
 )
-from _subtitles import wrap_subtitle_text
-from _vision import cut_sheet, scan_frame_changes
+from _subtitles import check_subtitle_structure, wrap_subtitle_text
+from _vision import build_transitions_preview, cut_sheet, scan_frame_changes
 
 __all__ = ["check_media", "main"]
 
@@ -142,7 +142,7 @@ def _framing_hints(timeline: dict[str, Any] | None, base_dir: Path | None) -> li
         src_dims: dict[str, tuple[int, int]] = {}
         unfocused: list[str] = []
         for idx, c in enumerate(clips):
-            if c.get("focus") is not None or c.get("crop"):
+            if c.get("focus") is not None or c.get("pan") is not None or c.get("crop"):
                 continue
             ref = str(c.get("source") or "")
             if ref not in src_dims:
@@ -221,25 +221,24 @@ def _render_tile_sheet(media: Path, timestamps: Sequence[float], out_img: Path) 
     return str(out_img)
 
 
-def _build_inspect_sheets(media: Path, dur: float, timeline: dict[str, Any] | None, out_dir: Path, cover_ts: Sequence[float] = ()) -> dict[str, str]:
+def _build_inspect_sheets(media: Path, dur: float, timeline: dict[str, Any] | None, out_dir: Path, cover_ts: Sequence[float] = (), *, fps: float = 25.0, spans: Sequence[dict[str, Any]] = ()) -> dict[str, str]:
     sheets: dict[str, str] = {}
     if dur <= 0:
         return sheets
     head_ts = [min(max(0.0, dur - 0.05), min(3.0, dur) * (i + 0.5) / 6.0) for i in range(6)]
     tail_s0 = max(0.0, dur - 3.0)
     tail_ts = [min(max(0.0, dur - 0.05), tail_s0 + (dur - tail_s0) * (i + 0.5) / 6.0) for i in range(6)]
-    if p := _render_tile_sheet(media, head_ts, out_dir / "head_3s.jpg"):
-        sheets["head_3s"] = p
-    if p := _render_tile_sheet(media, tail_ts, out_dir / "tail_3s.jpg"):
-        sheets["tail_3s"] = p
-    if cover_ts and (p := _render_tile_sheet(media, cover_ts, out_dir / "cover_candidates.jpg")):
-        sheets["cover_candidates"] = p
+    for key, ts in (("head_3s", head_ts), ("tail_3s", tail_ts), ("cover_candidates", cover_ts)):
+        if ts and (p := _render_tile_sheet(media, ts, out_dir / f"{key}.jpg")):
+            sheets[key] = p
     narrs = sorted((timeline or {}).get("audio", {}).get("narration") or (), key=lambda n: float(n.get("at", 0.0))) if timeline else []
     if narrs:
         pick = narrs if len(narrs) <= 6 else [narrs[int(i * len(narrs) / 6)] for i in range(6)]
         pts = [min(max(0.0, dur - 0.05), float(n.get("at", 0.0)) + float(n.get("duration") or 0.4) * 0.5) for n in pick]
         if p := _render_tile_sheet(media, pts, out_dir / "narr_frames.jpg"):
             sheets["narr_frames"] = p
+    if spans and (p := build_transitions_preview(media, dur, fps, spans, out_dir / "transitions_preview.jpg")):
+        sheets["transitions_preview"] = p
     return sheets
 
 
@@ -421,6 +420,7 @@ def check_media(
         if not probe_path and base_dir:
             probe_path = base_dir / "media" / "probe.json"
         flash_res_warns.extend(probe_flash_and_residual(spans, timeline, probe_path=probe_path, limitations=limitations))
+        flash_res_warns.extend(check_cold_open_hollow(spans))
     if info and info.get("has_video") and info.get("fps"):
         telemetry["cut_review"] = _cut_review(media, float(info["fps"]), dur, spans, flash_res_warns, inspect_dir, limitations)
     bar_warns = probe_border_bars(media, dur)
@@ -445,10 +445,12 @@ def check_media(
     else:
         subs = sorted([s for s in (timeline.get("subtitles") or ()) if str(s.get("text") or "").strip()], key=lambda s: float(s["start"]))
         narrs = sorted((timeline.get("audio") or {}).get("narration") or (), key=lambda n: float(n.get("at", 0.0)))
-        if not subs and not narrs:
+        struct_hints = check_subtitle_structure(subs, dur, timeline, spans)
+        if not subs and not narrs and not struct_hints:
             checks["subtitle_and_timing"] = _entry("skip", "Timeline has no subtitles or narration")
         else:
-            t_fails, t_warns = [], []
+            t_fails, t_warns = [], [h["detail"] for h in struct_hints]
+            review_hints.extend(struct_hints)
             st_cfg = timeline.get("subtitle_style") or {}
             cw_sub = int((timeline.get("canvas") or {}).get("width") or 1080)
             ch_sub = int((timeline.get("canvas") or {}).get("height") or 1920)
@@ -496,14 +498,15 @@ def check_media(
             telemetry["reference_comparison"] = ref_cmp
     if inspect_dir and info and info.get("has_video"):
         cov_ts = [c["at_s"] for c in (cover_rep.get("candidates") or ())]
-        telemetry["inspect_sheets"] = _build_inspect_sheets(media, dur, timeline, Path(inspect_dir), cover_ts=cov_ts)
+        telemetry["inspect_sheets"] = _build_inspect_sheets(media, dur, timeline, Path(inspect_dir), cover_ts=cov_ts, fps=float(info.get("fps") or 25.0), spans=spans)
+    if inspect_dir and info and info.get("has_audio") and has_tool("ffmpeg"):
+        aq = Path(inspect_dir) / "audio_qa_16k.wav"
+        aq.parent.mkdir(parents=True, exist_ok=True)
+        if run_cmd(["ffmpeg", "-y", "-v", "error", "-i", str(media), "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(aq)]).returncode == 0 and aq.is_file():
+            telemetry["audio_qa_wav"] = str(aq)
+            review_hints.append({"check": "audio_health", "code": "audio_qa_ready", "audio_path": str(aq), "sample_rate": 16000, "channels": 1, "detail": f"已导出 16kHz 单声道听审音频 {aq}，供听查双唱、吞字、截词与音乐盖声"})
 
     result = {"schema_version": 1, "media": str(media), "timeline": str(timeline_path) if timeline_path else None, "ok": all(row["status"] != "fail" for row in checks.values()), "checks": checks, "review_hints": review_hints, "telemetry": telemetry, "limitations": limitations}
-    r_path = Path(reference_path) if reference_path else (base_dir / "reference_metrics.json" if base_dir and (base_dir / "reference_metrics.json").is_file() else None)
-    if r_path:
-        ref_cmp = compare_with_reference(r_path, info=info, dur=dur, spans=spans, timeline=timeline, loud=loud)
-        if ref_cmp:
-            telemetry["reference_comparison"] = ref_cmp
     if inspect_dir and info and info.get("has_video"):
         telemetry["report_html"] = build_qa_report_html(result, media, Path(inspect_dir), compare_media=compare_media)
     return result

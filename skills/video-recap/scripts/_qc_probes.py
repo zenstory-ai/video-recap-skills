@@ -83,7 +83,7 @@ def probe_flash_and_residual(spans: Sequence[dict[str, Any]], timeline: dict[str
 
     for i, sp in enumerate(spans):
         dur = float(sp["duration"])
-        if 0.10 <= dur < 0.25:
+        if 0.10 <= dur < 0.24:
             hints.append({"check": "visual_health", "code": "flash_frame_short_clip", "clip_id": sp["id"], "at_s": round(sp["timeline_start"], 3), "duration_s": round(dur, 4), "detail": f"clip {sp['id']} at {sp['timeline_start']:.2f}s is only {dur:.3f}s (suspected flash frame)"})
         if 0 < i < len(spans) - 1 and dur < 0.45:
             prev_s, nxt_s = spans[i - 1], spans[i + 1]

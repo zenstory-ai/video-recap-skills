@@ -572,3 +572,93 @@ def test_check_promo_alignment_inspect_dir_and_framing_hints(synthetic_media: di
     assert not any(h.get("quote") == "Opening hook" for h in report["review_hints"])
     assert not any(h.get("timestamp") in {"3:4", "9:16"} for h in report["review_hints"])
     assert (insp / "head_3s.jpg").is_file() and (insp / "tail_3s.jpg").is_file() and (insp / "narr_frames.jpg").is_file()
+    # c1(focus=default 0.5) -> c2(focus=[0.3,0.4]) changes focus >= 0.06 on same source -> transitions_preview.jpg generated
+    assert (insp / "transitions_preview.jpg").is_file()
+    assert report["telemetry"]["inspect_sheets"]["transitions_preview"].endswith("transitions_preview.jpg")
+    # Audio present -> audio_qa_16k.wav exported as 16kHz mono WAV and surfaced in review_hints
+    aq = Path(report["telemetry"]["audio_qa_wav"])
+    assert aq.is_file() and aq.name == "audio_qa_16k.wav"
+    assert any(h.get("code") == "audio_qa_ready" and h.get("audio_path") == str(aq) for h in report["review_hints"])
+    import wave
+    with wave.open(str(aq), "rb") as wf:
+        assert wf.getnchannels() == 1 and wf.getframerate() == 16000
+
+
+def test_parse_pan_validation_and_smoothstep_filter() -> None:
+    import _common
+
+    p = _common.parse_pan({"from": [0.25, 0.4], "to": [0.75, 0.4], "start_s": 0.2, "end_s": 1.4}, clip_dur=2.0)
+    assert p == {"from": (0.25, 0.4), "to": (0.75, 0.4), "start_s": 0.2, "end_s": 1.4}
+    vf = _common.fit_scale_filter(360, 640, "cover", pan={"from": [0.25, 0.5], "to": [0.75, 0.5], "start_s": 0.0, "end_s": 1.0}, clip_dur=1.0)
+    assert "pow(clip((t-0.0000)/1.0000\\,0\\,1)\\,2)*(3-2*clip((t-0.0000)/1.0000\\,0\\,1))" in vf
+    # Reject pan shorter than 0.35s, non-dict, missing coords, or past clip duration.
+    for bad in (
+        {"from": [0.2, 0.5], "to": [0.8, 0.5], "start_s": 0.0, "end_s": 0.25},
+        {"from": [0.2, 0.5], "start_s": 0.0, "end_s": 1.0},
+        {"from": [0.2, 0.5], "to": [0.8, 0.5], "start_s": 0.5, "end_s": 2.5},
+        "invalid",
+    ):
+        with pytest.raises(ValueError):
+            _common.parse_pan(bad, clip_dur=1.5)
+
+
+@pytest.mark.usefixtures("synthetic_media")
+def test_render_smoothstep_pan_and_transitions_preview_static_skip(tmp_path: Path) -> None:
+    import _common
+
+    # Two bright markers on a 640x360 frame: left at x=160 (0.25*W) and right at x=480 (0.75*W).
+    src = tmp_path / "two_markers.mp4"
+    subprocess.run([
+        "ffmpeg", "-y", "-v", "error", "-f", "lavfi",
+        "-i", "color=c=black:size=640x360:rate=25:duration=1.2,"
+              "drawbox=x=152:y=140:w=16:h=80:color=white:t=fill,"
+              "drawbox=x=472:y=140:w=16:h=80:color=white:t=fill",
+        "-pix_fmt", "yuv420p", str(src),
+    ], check=True)
+    tl_pan = {
+        "schema_version": 3,
+        "canvas": {"width": 360, "height": 640, "fps": "25", "viewport": {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0, "fit": "cover"}},
+        "sources": {"v1": str(src)},
+        "video": [{"id": "p1", "source": "v1", "in": 0.0, "out": 1.2, "audio": "mute",
+                   "pan": {"from": [0.25, 0.5], "to": [0.75, 0.5], "start_s": 0.1, "end_s": 1.1}}],
+    }
+    out_pan = tmp_path / "pan.mp4"
+    render.render_timeline(tl_pan, out_pan)
+
+    def _white_center(t_s: float) -> float:
+        raw = subprocess.run(
+            ["ffmpeg", "-v", "error", "-ss", f"{t_s:.3f}", "-i", str(out_pan), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+            capture_output=True, check=True,
+        ).stdout
+        row = raw[320 * 360 : 321 * 360]
+        xs = [x for x, v in enumerate(row) if v > 180]
+        return sum(xs) / len(xs) if xs else -1.0
+
+    # At start (t=0.04) left marker is centered; at end (t=1.12) right marker is centered; midpoint (t=0.60) moves between them.
+    c_start, c_mid, c_end = _white_center(0.04), _white_center(0.60), _white_center(1.12)
+    assert abs(c_start - 180) <= 20 and abs(c_end - 180) <= 20
+    assert c_mid == -1.0 or abs(c_mid - 180) > 40  # midpoint between x=0.25 & x=0.75 sits in black middle region
+
+    insp_pan = tmp_path / "insp_pan"
+    rep_pan = check.check_media(out_pan, timeline=tl_pan, inspect_dir=insp_pan)
+    assert (insp_pan / "transitions_preview.jpg").is_file()
+    tp_info = _common.probe_media(insp_pan / "transitions_preview.jpg")
+    assert tp_info["width"] >= 4 * 240  # 4-across strip
+    assert "unfocused_portrait_cover" not in {h["code"] for h in rep_pan["review_hints"]}
+
+    # Pure static single-focus timeline must NOT generate transitions_preview.jpg.
+    tl_static = {
+        "schema_version": 3,
+        "canvas": {"width": 360, "height": 640, "fps": "25", "viewport": {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0, "fit": "cover"}},
+        "sources": {"v1": str(src)},
+        "video": [
+            {"id": "s1", "source": "v1", "in": 0.0, "out": 0.6, "focus": [0.5, 0.5], "audio": "mute"},
+            {"id": "s2", "source": "v1", "in": 0.6, "out": 1.2, "focus": [0.5, 0.5], "audio": "mute"},
+        ],
+    }
+    out_static = tmp_path / "static.mp4"
+    render.render_timeline(tl_static, out_static, preview=True)
+    insp_static = tmp_path / "insp_static"
+    rep_static = check.check_media(out_static, timeline=tl_static, inspect_dir=insp_static)
+    assert not (insp_static / "transitions_preview.jpg").exists()
+    assert "transitions_preview" not in rep_static["telemetry"].get("inspect_sheets", {})

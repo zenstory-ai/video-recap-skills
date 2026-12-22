@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from _common import has_tool, load_json, probe_media, run_cmd, sanitize_api_error, save_json
-from _subtitles import parse_srt, write_srt
+from _subtitles import align_cues_with_words, parse_srt, write_srt
 
 __all__ = [
     "build_reading_blocks",
@@ -242,7 +242,7 @@ def _extract_mono_wav(media_path: Path, out_wav: Path) -> bool:
     return res.returncode == 0 and out_wav.is_file() and out_wav.stat().st_size > 44
 
 
-def _try_local_whisper(media_path: Path, lang: str | None) -> tuple[str, list[dict[str, Any]]] | None:
+def _try_local_whisper(media_path: Path, lang: str | None, *, word_timestamps: bool = False) -> tuple[str, list[dict[str, Any]]] | None:
     """Probe local Whisper CLIs on PATH without requiring pip packages."""
     with tempfile.TemporaryDirectory(prefix="transcribe_whisper_") as tmp:
         tmp_dir = Path(tmp)
@@ -256,8 +256,12 @@ def _try_local_whisper(media_path: Path, lang: str | None) -> tuple[str, list[di
                 continue
             if cli_name == "mlx_whisper":
                 cmd = [exe, str(wav), "--output-format", "json", "--output-dir", str(tmp_dir)]
+                if word_timestamps:
+                    cmd.extend(["--word-timestamps", "True"])
             else:
                 cmd = [exe, str(wav), "--output_format", "json", "--output_dir", str(tmp_dir)]
+                if word_timestamps:
+                    cmd.extend(["--word_timestamps", "True"])
             if lang:
                 cmd.extend(["--language", lang])
             res = run_cmd(cmd, timeout=600)
@@ -272,16 +276,39 @@ def _try_local_whisper(media_path: Path, lang: str | None) -> tuple[str, list[di
         model_path = os.environ.get("WHISPER_MODEL_PATH", "").strip()
         if whisper_cpp and model_path and Path(model_path).is_file():
             out_prefix = tmp_dir / "wcpp"
-            cmd = [whisper_cpp, "-m", model_path, "-f", str(wav), "-osrt", "-of", str(out_prefix)]
+            cmd = [whisper_cpp, "-m", model_path, "-f", str(wav), "-ojf" if word_timestamps else "-osrt", "-of", str(out_prefix)]
             if lang:
                 cmd.extend(["-l", lang])
             res = run_cmd(cmd, timeout=600)
+            if word_timestamps and res.returncode == 0 and Path(f"{out_prefix}.json").is_file():
+                raw_j = json.loads(Path(f"{out_prefix}.json").read_text(encoding="utf-8"))
+                cues = []
+                for item in raw_j.get("transcription") or ():
+                    off = item.get("offsets") or {}
+                    st, en = float(off.get("from", 0)) / 1000.0, float(off.get("to", 0)) / 1000.0
+                    words = [{"start": float(t["offsets"]["from"]) / 1000.0, "end": float(t["offsets"]["to"]) / 1000.0, "word": str(t.get("text") or "").strip()}
+                             for t in item.get("tokens") or () if isinstance(t.get("offsets"), dict) and str(t.get("text") or "").strip()]
+                    if en > st:
+                        cues.append({"start": st, "end": en, "text": str(item.get("text") or "").strip(), "words": words})
+                if cues:
+                    return "local:whisper-cli", _format_segments(cues)
             srt_out = Path(f"{out_prefix}.srt")
             if res.returncode == 0 and srt_out.is_file():
                 cues = parse_srt(srt_out)
                 if cues:
                     return "local:whisper-cli", _format_segments(cues)
     return None
+
+
+def _flatten_whisper_words(segs: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    words: list[dict[str, Any]] = []
+    for seg in segs:
+        sw = seg.get("words") or ()
+        if sw:
+            words.extend({"start": float(w["start"]), "end": float(w["end"]), "word": str(w.get("word") or w.get("text") or "").strip()} for w in sw if float(w.get("end") or 0) > float(w.get("start") or 0))
+        elif float(seg.get("end") or 0) > float(seg.get("start") or 0):
+            words.append({"start": float(seg["start"]), "end": float(seg["end"]), "word": str(seg.get("text") or "").strip()})
+    return words
 
 
 def _multipart_body(fields: dict[str, str], file_field: str, filename: str, file_bytes: bytes) -> tuple[bytes, str]:
@@ -364,8 +391,9 @@ def transcribe_media(
     probe_path: str | Path | None = None,
     pause_gap_s: float = 5.0,
     target_block_s: float = 150.0,
+    align: bool = False,
 ) -> dict[str, Any]:
-    """Transcribe speech using host-first order; attach pause-chunked reading blocks and visual-active gaps."""
+    """Transcribe speech using host-first order; attach pause-chunked reading blocks, visual-active gaps, and optional --align."""
     media = Path(media_path)
     info = probe_media(media)
     if provider not in {"auto", "srt", "embedded", "whisper", "api"}:
@@ -376,7 +404,7 @@ def transcribe_media(
     silences = list((probe_row or {}).get("silences") or ())
     dur_s = float(info.get("duration_s") or (probe_row or {}).get("duration_s") or 0.0)
 
-    def _finalize(status: str, used: str, segments: list[dict[str, Any]], note: str | None = None) -> dict[str, Any]:
+    def _finalize(status: str, used: str, segments: list[dict[str, Any]], note: str | None = None, alignment: dict[str, Any] | None = None) -> dict[str, Any]:
         blocks = build_reading_blocks(
             segments, pause_gap_s=pause_gap_s, target_block_s=target_block_s, silences=silences,
         )
@@ -384,6 +412,8 @@ def transcribe_media(
             "status": status, "provider": used, "language": lang, "media": str(media),
             "duration_s": round(dur_s, 4), "segments": segments, "blocks": blocks,
         }
+        if alignment is not None:
+            payload["alignment"] = alignment
         if cuts:
             payload["visual_active_gaps"] = find_visual_active_gaps(segments, cuts, dur_s)
         mm_warn = _subtitle_duration_warning(segments, dur_s, used)
@@ -408,7 +438,19 @@ def transcribe_media(
         elif step == "api":
             found = _try_http_asr(media, lang)
         if found is not None:
-            return _finalize("ok", found[0], found[1])
+            used, segs = found
+            align_meta: dict[str, Any] | None = None
+            if align and used == "srt":
+                w_res = _try_local_whisper(media, lang, word_timestamps=True) if info.get("has_audio") else None
+                if w_res is not None:
+                    aligned, align_meta = align_cues_with_words(segs, _flatten_whisper_words(w_res[1]))
+                    align_meta["whisper_provider"] = w_res[0]
+                    segs = _format_segments(aligned)
+                    if align_meta.get("applied"):
+                        used = f"srt+aligned({w_res[0]})"
+                else:
+                    align_meta = {"requested": True, "applied": False, "reason": "local_whisper_unavailable", "aligned_cues": 0, "total_cues": len(segs)}
+            return _finalize("ok", used, segs, alignment=align_meta)
 
     return _finalize("unavailable", "none", [], "No sidecar SRT, embedded subtitle, local whisper CLI, or ASR_API_URL configured.")
 
@@ -417,6 +459,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Extract speech transcript with readable pause blocks & visual-active gap hints.")
     parser.add_argument("media", help="Input media path.")
     parser.add_argument("--srt", help="Explicit existing SRT/VTT path.")
+    parser.add_argument("--align", action="store_true", help="Align external SRT timestamps against local Whisper word timestamps to fix 0.2-0.4s dub/manual offsets.")
     parser.add_argument("--provider", default="auto", choices=("auto", "srt", "embedded", "whisper", "api"))
     parser.add_argument("--lang", help="Optional ISO language code (e.g. zh, en, ja).")
     parser.add_argument("--probe", help="Optional probe.json path (adds silence-aware splits & dialogue-free visually active gap hints).")
@@ -430,6 +473,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     result = transcribe_media(
         args.media, srt_path=args.srt, provider=args.provider, lang=args.lang,
         probe_path=args.probe, pause_gap_s=args.pause_gap, target_block_s=max(30.0, args.block_minutes * 60.0),
+        align=args.align,
     )
     for w in result.get("warnings") or ():
         sys.stderr.write(f"warning[{w['code']}]: {w['detail']}\n")
