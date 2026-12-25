@@ -12,6 +12,7 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- **通用剪辑方法论与轻质检护栏（`references/craft/*`、`SKILL.md`、`docs/production-boundaries.md`、`check.py`）**：补充信息密度节奏、1–2s 因果动作桥禁删与删减优先级、倒叙冷开场防贴脸复读与同义弱重复去重、首稿 ~5%（约 3 秒）时长余量、原声切口余量遇邻句/换镜即止、脱稿盲审与成片实际画幅拼图复核；`docs/production-boundaries.md` 明确原生连续快切与人为残段边界及音频切口检测须早于静音门控；`check.py` 新增 `opening_immediate_repeat` 软提示（片头 1–2 段 <=4.5s 与紧接正文首镜同源重叠 >=0.4s 时仅标 `warn` 不阻断）。
 - **横转竖 `pan` 缓移与裁后接缝 4 连帧自审（`render.py`、`check.py`、`_vision.py`）**：`video[]` 新增可选 `pan: {"from", "to", "start_s", "end_s"}`（`end_s - start_s >= 0.35s`），`_clip_vfilter` 用 FFmpeg `crop` smoothstep 表达式缓入缓出；`check.py --inspect-dir` 自动将所有 `pan` 段（起/33%/67%/止）与同源相邻换 `focus`（`>= 0.06`）接缝（切前 0.24s / 末帧 / 切后首帧 / 0.40s）裁出 4 连帧 `transitions_preview.jpg`（最多 10 行，纯静态跳过）。
 - **确定性物理结构检查与 16kHz 听审音频（`check.py`、`_common.py`、`_subtitles.py`）**：新增冷开场钩子正文原位挖空检测（`cold_open_body_hollow`）、`< 0.24s` 短残镜告警、对白/解说区 `> 12s` 字幕长空窗（`subtitle_long_gap`）与 `< 40ms` 无句末标点截尾（`subtitle_tail_truncated`）；`check.py --inspect-dir` 顺手导出 16kHz 单声道 `audio_qa_16k.wav` 并写入 `review_hints` 供多模态音频听查。
 - **外挂 `.srt` 波形对齐与上游 YuNet 人脸参考（`transcribe.py --align`、`probe.py --faces`）**：`transcribe.py` 支持用本地 Whisper 词级时间戳修正外挂手工字幕偏移；`probe.py --faces` 输出每段 `eye_cx` 与双人 `face_pair` 到 `probe.json` 供 Agent 参考（不进入 `render.py`）。
