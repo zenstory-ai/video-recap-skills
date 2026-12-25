@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from _audio import measure_loudness
-from _common import canvas_cover_aspect, check_cold_open_hollow, has_tool, load_json, parse_fps, probe_media, resolve_source, run_cmd, save_json, timeline_video_spans
+from _common import canvas_cover_aspect, check_cold_open_hollow, check_opening_immediate_repeat, has_tool, load_json, parse_fps, probe_media, resolve_source, run_cmd, save_json, timeline_video_spans
 from _qc_probes import (
     build_qa_report_html, check_cover_candidates, compare_with_reference, probe_border_bars,
     probe_flash_and_residual, probe_motion_and_luma, probe_portrait_and_mouth, probe_speech_tail_and_offset,
@@ -420,7 +420,7 @@ def check_media(
         if not probe_path and base_dir:
             probe_path = base_dir / "media" / "probe.json"
         flash_res_warns.extend(probe_flash_and_residual(spans, timeline, probe_path=probe_path, limitations=limitations))
-        flash_res_warns.extend(check_cold_open_hollow(spans))
+        flash_res_warns.extend(check_cold_open_hollow(spans) + check_opening_immediate_repeat(spans))
     if info and info.get("has_video") and info.get("fps"):
         telemetry["cut_review"] = _cut_review(media, float(info["fps"]), dur, spans, flash_res_warns, inspect_dir, limitations)
     bar_warns = probe_border_bars(media, dur)

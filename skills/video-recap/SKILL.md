@@ -42,7 +42,7 @@ description: AI video editing and recap with timeline.json v3, local tools and d
 1. **开工前风险自检与需求确认（必做）**：先跑 `probe.py <media>... --preflight [--format <片型>] [--reference reference_metrics.json]`；若工作区已有 `REFERENCE_NOTES.md` / `reference_metrics.json`，读取其 `recap_hints`（片型、画幅、时长与节奏起点）写入 `BRIEF.md`，再把 `preflight.risks` 及降级方案告知用户确认。
 2. **第 1 层 · 极简拉片摸底**：跑 `probe.py <media>... --scenes --silence --out media/probe.json` 与 `transcribe.py <media> --probe media/probe.json --digest media/digest.md --out media/transcript.json`，获得自然停顿分块字幕与“超过 10 秒无台词但切点密集”的视觉活跃段提示；若 `BRIEF.md` 允许联网，宿主可直接联网检索角色表、人物关系与高潮集数脉络，再结合本片字幕写成 `MEDIA_NOTES.md`；**仅对选中候选段**调 `frames.py` 定向抽图核实。**防幻觉铁律：搜索仅用于认关系与找脉络，凡进片事件、台词与因果必须以本片字幕和定向抽帧为准。**
 3. **便宜确认点 → 第 2–3 层编排执行**：读对应片型 Playbook 写 `EDIT_PLAN.md`（先与用户对齐钩子、主线与纯文字旁白稿，再跑 TTS/分离/渲染避免返工），产出 `timeline.json`；按需调用 `plan.py`、`tighten.py`、`separate.py`、`beats.py`、`reframe.py`、`tts.py`、`packaging.py`、`render.py`、`export_jianying.py`。
-4. **第 4 层 · 双层质检与实看交付**：跑 `check.py out/final.mp4 --timeline timeline.json --probe media/probe.json --inspect-dir out/qa [--compare prev.mp4] [--reference reference_metrics.json] --out check.json`。**质检只守物理底线**：必看 `cut_review`、`review_hints`、`report.html` 与 `audio_qa_16k.wav`（听查双唱/吞字/音乐盖声）；若出 `transitions_preview.jpg`，**必打开亲眼核对无突跳、未切后脑/虚焦/切眼再交付**，并校对 `PROMO.md`。
+4. **第 4 层 · 双层质检与实看交付**：跑 `check.py out/final.mp4 --timeline timeline.json --probe media/probe.json --inspect-dir out/qa [--compare prev.mp4] [--reference reference_metrics.json] --out check.json`。**质检只守物理底线**：先脱稿盲审字幕/镜头表，再看成片实际画幅拼图、`cut_review`、`review_hints`、`report.html` 与 `audio_qa_16k.wav`；若出 `transitions_preview.jpg`，**必打开亲眼核对无突跳、未切后脑/虚焦/切眼再交付**，并校对 `PROMO.md`。
 
 ## 4. 原子 CLI 工具箱
 

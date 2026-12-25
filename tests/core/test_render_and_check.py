@@ -662,3 +662,58 @@ def test_render_smoothstep_pan_and_transitions_preview_static_skip(tmp_path: Pat
     rep_static = check.check_media(out_static, timeline=tl_static, inspect_dir=insp_static)
     assert not (insp_static / "transitions_preview.jpg").exists()
     assert "transitions_preview" not in rep_static["telemetry"].get("inspect_sheets", {})
+
+
+def test_opening_immediate_repeat_unit_and_check_media(synthetic_media: dict[str, Path], tmp_path: Path) -> None:
+    import _common
+
+    # Unit: 1-clip hook back-to-back overlap >= 0.4s -> warn hint.
+    s_rep1 = [
+        {"id": "h1", "source": "s1", "in": 0.2, "out": 1.6, "duration": 1.4, "timeline_start": 0.0, "timeline_end": 1.4},
+        {"id": "b1", "source": "s1", "in": 0.6, "out": 2.0, "duration": 1.4, "timeline_start": 1.4, "timeline_end": 2.8},
+    ]
+    h1 = _common.check_opening_immediate_repeat(s_rep1)
+    assert len(h1) == 1 and h1[0]["code"] == "opening_immediate_repeat"
+    assert h1[0]["clip_id"] == "b1" and h1[0]["overlap_s"] == pytest.approx(1.0, abs=0.01)
+    assert h1[0]["source_window"] == [0.6, 1.6]
+
+    # Unit: 2-clip contiguous hook (<= 4.5s total) immediately repeated by clip[2] -> warn hint.
+    s_rep2 = [
+        {"id": "h1", "source": "s1", "in": 10.0, "out": 11.5, "duration": 1.5, "timeline_start": 0.0, "timeline_end": 1.5},
+        {"id": "h2", "source": "s1", "in": 11.5, "out": 13.0, "duration": 1.5, "timeline_start": 1.5, "timeline_end": 3.0},
+        {"id": "b1", "source": "s1", "in": 12.2, "out": 16.0, "duration": 3.8, "timeline_start": 3.0, "timeline_end": 6.8},
+    ]
+    h2 = _common.check_opening_immediate_repeat(s_rep2)
+    assert len(h2) == 1 and h2[0]["code"] == "opening_immediate_repeat" and h2[0]["overlap_s"] == pytest.approx(0.8, abs=0.01)
+
+    # Negative: delayed in-place replay after intervening body clips -> NO false alarm.
+    s_delayed = [
+        {"id": "h1", "source": "s1", "in": 15.0, "out": 17.0, "duration": 2.0, "timeline_start": 0.0, "timeline_end": 2.0},
+        {"id": "b1", "source": "s1", "in": 0.0, "out": 6.0, "duration": 6.0, "timeline_start": 2.0, "timeline_end": 8.0},
+        {"id": "b2", "source": "s1", "in": 6.0, "out": 14.0, "duration": 8.0, "timeline_start": 8.0, "timeline_end": 16.0},
+        {"id": "b3", "source": "s1", "in": 14.0, "out": 18.0, "duration": 4.0, "timeline_start": 16.0, "timeline_end": 20.0},
+    ]
+    assert _common.check_opening_immediate_repeat(s_delayed) == []
+
+    # Negative: normal contiguous forward cut -> NO false alarm.
+    s_contig = [
+        {"id": "c1", "source": "s1", "in": 0.0, "out": 1.0, "duration": 1.0, "timeline_start": 0.0, "timeline_end": 1.0},
+        {"id": "c2", "source": "s1", "in": 1.0, "out": 2.0, "duration": 1.0, "timeline_start": 1.0, "timeline_end": 2.0},
+    ]
+    assert _common.check_opening_immediate_repeat(s_contig) == []
+
+    # Integration with check.check_media: triggers soft warn + review_hints, keeps ok=True.
+    tl = {
+        "schema_version": 3, "canvas": {"width": 320, "height": 240, "fps": "25"},
+        "sources": {"v1": str(synthetic_media["v1"])},
+        "video": [
+            {"id": "h1", "source": "v1", "in": 0.2, "out": 1.4, "audio": "mute"},
+            {"id": "b1", "source": "v1", "in": 0.5, "out": 1.9, "audio": "mute"},
+        ],
+    }
+    out_mp4 = tmp_path / "repeat.mp4"
+    render.render_timeline(tl, out_mp4, preview=True)
+    rep = check.check_media(out_mp4, timeline=tl)
+    assert rep["ok"] is True
+    assert rep["checks"]["visual_health"]["status"] == "warn"
+    assert any(h.get("code") == "opening_immediate_repeat" and h.get("clip_id") == "b1" for h in rep["review_hints"])

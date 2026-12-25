@@ -16,6 +16,7 @@ from typing import Any, Sequence
 __all__ = [
     "canvas_cover_aspect",
     "check_cold_open_hollow",
+    "check_opening_immediate_repeat",
     "color_tag_args",
     "cover_crop_filter",
     "filter_script_args",
@@ -267,6 +268,41 @@ def check_cold_open_hollow(spans: Sequence[dict[str, Any]], *, tol_s: float = 1.
                 "detail": f"正文 {prev['id']}→{cur['id']} 在 [{p_out:.2f}s, {c_in:.2f}s] 原位跳过冷开场钩子 {hook['id']} [{a:.2f}s, {b:.2f}s]，疑似叙事挖空",
             })
     return hints
+
+
+def check_opening_immediate_repeat(
+    spans: Sequence[dict[str, Any]], *, max_hook_s: float = 4.5, min_overlap_s: float = 0.4,
+) -> list[dict[str, Any]]:
+    """Flag when an opening hook (first 1-2 contiguous same-source clips <= 4.5s) overlaps >= 0.4s with the very next clip."""
+    if len(spans) < 2:
+        return []
+    candidates: list[tuple[list[dict[str, Any]], dict[str, Any]]] = []
+    if float(spans[0]["duration"]) <= max_hook_s:
+        candidates.append(([spans[0]], spans[1]))
+    if (
+        len(spans) >= 3
+        and str(spans[0]["source"]) == str(spans[1]["source"])
+        and abs(float(spans[1]["in"]) - float(spans[0]["out"])) <= 0.15
+        and float(spans[0]["duration"]) + float(spans[1]["duration"]) <= max_hook_s
+    ):
+        candidates.append(([spans[0], spans[1]], spans[2]))
+    for head, nxt in candidates:
+        src = str(head[0]["source"])
+        if str(nxt["source"]) != src:
+            continue
+        h_in = min(float(c["in"]) for c in head)
+        h_out = max(float(c["out"]) for c in head)
+        ov_s, ov_e = max(h_in, float(nxt["in"])), min(h_out, float(nxt["out"]))
+        if ov_e - ov_s >= min_overlap_s:
+            return [{
+                "check": "visual_health", "code": "opening_immediate_repeat",
+                "clip_id": nxt["id"], "clip_ids": [c["id"] for c in head] + [nxt["id"]],
+                "overlap_s": round(ov_e - ov_s, 3),
+                "source_window": [round(ov_s, 3), round(ov_e, 3)],
+                "at_s": round(float(nxt["timeline_start"]), 3),
+                "detail": f"片头钩子 {'+'.join(str(c['id']) for c in head)} 与紧接正文首镜 {nxt['id']} 同源重叠 {ov_e - ov_s:.2f}s（[{ov_s:.2f}s, {ov_e:.2f}s]），疑似 0 秒贴脸复读",
+            }]
+    return []
 
 
 def canvas_cover_aspect(timeline: dict[str, Any]) -> float | None:
