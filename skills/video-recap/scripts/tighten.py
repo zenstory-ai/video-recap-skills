@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from _audio import pcm_rms_20ms
-from _common import load_json, resolve_source, save_json, timeline_video_spans
+from _common import load_json, resolve_source, save_json, slice_pan, timeline_video_spans
 
 __all__ = [
     "apply_reaction_inserts",
@@ -140,6 +140,7 @@ def tighten_dialogue_clips(
             new_out = gb if (c_out - gb) >= min_cut_gap_s else c_out
             trimmed = dict(clip)
             trimmed["in"], trimmed["out"] = round(new_in, 4), round(new_out, 4)
+            slice_pan(trimmed, c_out - c_in, new_in - c_in, new_out - c_in)
             if (new_in - c_in) > 0.05 or (c_out - new_out) > 0.05:
                 report.append({
                     "clip_id": clip.get("id", f"v{idx + 1}"), "action": "trimmed_edges",
@@ -155,6 +156,7 @@ def tighten_dialogue_clips(
         for sub_i, (ga, gb) in enumerate(groups, start=1):
             sub = {k: v for k, v in clip.items() if k not in {"id", "in", "out", "keep_windows"}}
             sub.update({"id": f"{base_id}_{sub_i}", "in": round(ga, 4), "out": round(gb, 4), **framing})
+            slice_pan(sub, c_out - c_in, ga - c_in, gb - c_in)
             if sub_i > 1 and (not src_cuts or _same_shot(src_cuts, groups[sub_i - 2][1], ga)):
                 sub["same_camera_join"] = True
             if clip.get("keep_windows"):
@@ -304,6 +306,7 @@ def apply_reaction_inserts(
             before = dict(host_clip)
             before["id"] = f"{host['id']}_a"
             before["out"] = round(host["in"] + rel_a, 4)
+            slice_pan(before, host["duration"], 0.0, rel_a)
             replacement.append(before)
 
         rx_clip: dict[str, Any] = {
@@ -329,6 +332,7 @@ def apply_reaction_inserts(
             after["in"] = round(host["in"] + rel_b, 4)
             if host_clip.get("audio_in") is not None:
                 after["audio_in"] = round(host_audio_base + rel_b, 4)
+            slice_pan(after, host["duration"], rel_b, host["duration"])
             replacement.append(after)
 
         video = list(tl["video"])

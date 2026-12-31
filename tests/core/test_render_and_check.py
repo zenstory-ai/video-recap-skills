@@ -717,3 +717,23 @@ def test_opening_immediate_repeat_unit_and_check_media(synthetic_media: dict[str
     assert rep["ok"] is True
     assert rep["checks"]["visual_health"]["status"] == "warn"
     assert any(h.get("code") == "opening_immediate_repeat" and h.get("clip_id") == "b1" for h in rep["review_hints"])
+
+
+def test_inspect_dir_survives_a_pan_that_runs_to_the_last_frame(synthetic_media: dict[str, Path], tmp_path: Path) -> None:
+    # `end_s` omitted: the move ends on the film's last frame, where the preview used to seek past the stream.
+    tl = {
+        "schema_version": 3,
+        "canvas": {"width": 180, "height": 320, "viewport": {"fit": "cover"}},
+        "sources": {"v1": str(synthetic_media["v1"])},
+        "video": [
+            {"id": "a", "source": "v1", "in": 0.0, "out": 0.8, "audio": "mute", "focus": [0.3, 0.5]},
+            {"id": "b", "source": "v1", "in": 1.0, "out": 2.0, "audio": "mute", "pan": {"from": [0.3, 0.5], "to": [0.7, 0.5]}},
+        ],
+    }
+    tl_path, out = tmp_path / "timeline.json", tmp_path / "out.mp4"
+    tl_path.write_text(json.dumps(tl), encoding="utf-8")
+    render.render_timeline(tl, out)
+    report = check.check_media(out, timeline=tl, timeline_path=tl_path, inspect_dir=tmp_path / "qa")
+    assert (tmp_path / "qa" / "transitions_preview.jpg").is_file()
+    # Without canvas.fps the scan must use the measured rate, or correct cuts look shifted.
+    assert "rendered_cut_offset" not in {h["code"] for h in report["review_hints"]}

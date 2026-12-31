@@ -23,7 +23,7 @@ from _qc_probes import (
     probe_flash_and_residual, probe_motion_and_luma, probe_portrait_and_mouth, probe_speech_tail_and_offset,
 )
 from _subtitles import check_subtitle_structure, wrap_subtitle_text
-from _vision import build_transitions_preview, cut_sheet, scan_frame_changes
+from _vision import build_transitions_preview, cut_sheet, scan_frame_changes, span_edge_focus
 
 __all__ = ["check_media", "main"]
 
@@ -161,10 +161,11 @@ def _framing_hints(timeline: dict[str, Any] | None, base_dir: Path | None) -> li
         if unfocused:
             hints.append({"check": "visual_health", "code": "unfocused_portrait_cover", "clip_ids": unfocused[:8],
                           "detail": f"{len(unfocused)} landscape clip(s) use portrait cover without focus/crop; verify faces are centered"})
-    for i in range(1, len(clips)):
-        p, q = clips[i - 1], clips[i]
+    def edge(c: dict[str, Any], side: str) -> Any:
+        return span_edge_focus({"clip": c, "duration": (float(c.get("out", 0.0)) - float(c.get("in", 0.0))) / float(c.get("speed") or 1.0)}, side)
+    for i, (p, q) in enumerate(zip(clips, clips[1:]), start=1):
         if p.get("source") == q.get("source") and 0.0 < float(q.get("in", 0.0)) - float(p.get("out", 0.0)) <= 4.0:
-            if p.get("focus") != q.get("focus") or p.get("crop") != q.get("crop"):
+            if edge(p, "end") != edge(q, "start") or p.get("crop") != q.get("crop"):
                 hints.append({"check": "visual_health", "code": "same_source_framing_jump",
                               "clip_ids": [p.get("id", f"v{i}"), q.get("id", f"v{i + 1}")],
                               "detail": "adjacent clips from same source jump pause with different focus/crop"})
@@ -355,7 +356,7 @@ def check_media(
     # 4. av_sync
     expected_dur, spans = None, []
     if timeline and timeline.get("video"):
-        spans, expected_dur = timeline_video_spans(timeline)
+        spans, expected_dur = timeline_video_spans(timeline, default_fps=(info or {}).get("fps_rational"))
         durs = [s["duration"] for s in spans]
         telemetry["clip_count"] = len(spans)
         telemetry["median_clip_s"] = round(statistics.median(durs), 3) if durs else 0.0

@@ -327,3 +327,43 @@ def test_probe_faces_outputs_eye_cx_and_face_pair_and_render_stays_vision_free(m
         n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module
     }
     assert "_vision" not in imported
+
+
+def test_srt_align_keeps_good_timing_when_it_cannot_match() -> None:
+    import _subtitles
+
+    # Exact dub over dense speech (0.1s gaps form one long utterance): no trustworthy boundary, so nothing moves.
+    words = [{"start": i * 1.1, "end": i * 1.1 + 1.0, "word": f"w{i}"} for i in range(12)]
+    cues = [{"start": i * 2.2, "end": i * 2.2 + 2.1, "text": f"第{i}句"} for i in range(6)]
+    aligned, meta = _subtitles.align_cues_with_words(cues, words)
+    assert [(c["start"], c["end"]) for c in aligned] == [(c["start"], c["end"]) for c in cues]
+    assert meta["applied"] is False
+
+    # Bilingual cues sharing one time range must keep sharing it instead of being cut into halves.
+    pair = [{"start": 1.0, "end": 2.0, "text": "Hello world"}, {"start": 1.0, "end": 2.0, "text": "你好世界"}]
+    both, _ = _subtitles.align_cues_with_words(pair, [{"start": 1.0, "end": 1.4, "word": "Hello"}, {"start": 1.5, "end": 2.0, "word": "world"}])
+    assert [(c["start"], c["end"]) for c in both] == [(1.0, 2.0), (1.0, 2.0)]
+
+    # A cue without nearby speech follows the global shift, so it cannot collide with shifted neighbours.
+    shifted = [{"start": 1.4, "end": 2.4, "text": "Hello world"}, {"start": 5.4, "end": 6.0, "text": "（音乐）"}, {"start": 9.4, "end": 10.4, "text": "Final remark"},
+               {"start": 12.4, "end": 13.4, "text": "Good night"}]
+    speech = [{"start": 1.0, "end": 1.4, "word": "Hello"}, {"start": 1.5, "end": 2.0, "word": "world"},
+              {"start": 9.0, "end": 9.4, "word": "Final"}, {"start": 9.5, "end": 10.0, "word": "remark"},
+              {"start": 12.0, "end": 12.4, "word": "Good"}, {"start": 12.5, "end": 13.0, "word": "night"}]
+    out, _ = _subtitles.align_cues_with_words(shifted, speech)
+    assert out[1]["start"] == pytest.approx(5.0, abs=0.02) and "words" not in out[1]
+
+
+def test_srt_align_survives_whisper_timeout(monkeypatch, tmp_path: Path) -> None:
+    media, srt = tmp_path / "ep.mp4", tmp_path / "ep.srt"
+    media.write_bytes(b"")
+    srt.write_text("1\n00:00:01,000 --> 00:00:02,000\n你好\n", encoding="utf-8")
+    monkeypatch.setattr(transcribe, "probe_media", lambda *_a, **_k: {"has_audio": True, "duration_s": 5.0})
+
+    def slow(*_a, **_k):
+        raise subprocess.TimeoutExpired("whisper", 600)
+    monkeypatch.setattr(transcribe, "_try_local_whisper", slow)
+    res = transcribe.transcribe_media(media, srt_path=srt, align=True)
+    assert res["status"] == "ok" and res["segments"][0]["start"] == 1.0
+    assert res["alignment"]["reason"].startswith("local_whisper_failed")
+    assert "subtitle_align_skipped" in {w["code"] for w in res["warnings"]}

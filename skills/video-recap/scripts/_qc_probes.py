@@ -435,10 +435,12 @@ def compare_with_reference(
         cp = Path(str(cand))
         if not cp.is_absolute():
             cp = (rp.parent / cp).resolve() if (rp.parent / cp).is_file() else cp
+        cp = cp if cp.is_file() else rp.parent / cp.name
         if cp.is_file():
             ref_sheets[label] = str(cp)
     for idx, hs in enumerate((ref.get("hook_sheets") or ())[:3], start=1):
         hp = Path(str(hs))
+        hp = hp if hp.is_file() else rp.parent.joinpath(*hp.parts[-3:])  # refs/ref_NN/hook_3s.jpg after a move
         if hp.is_file() and f"reference_hook_3s_{idx}" not in ref_sheets:
             ref_sheets[f"reference_hook_3s_{idx}"] = str(hp)
     return {
@@ -480,7 +482,7 @@ def build_qa_report_html(report: dict[str, Any], media: Path, inspect_dir: Path,
     )
     review = (report.get("telemetry") or {}).get("cut_review") or {}
     hints = [dict(h, preview=Path(h["sheet"]).name) if h.get("sheet") else h for h in hints]
-    status, label = ("warn", "技术通过 · 待复核") if hints else ("pass", "技术通过")
+    status, label = ("warn", "技术通过 · 待复核") if any(h.get("code") != "audio_qa_ready" for h in hints) else ("pass", "技术通过")
     if not report.get("ok"):
         status, label = "fail", "FAIL"
     hint_json = json.dumps(hints, ensure_ascii=False).replace("</", "<\\/")

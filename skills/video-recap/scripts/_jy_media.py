@@ -52,15 +52,20 @@ def _md5(path: Path) -> str:
 def _render_master(timeline, base_dir, work):
     # The renderer resolves paths relative to its input JSON. Rebase under our temporary parent.
     tl = copy.deepcopy(timeline)
+    audio = tl.get("audio") or {}
     refs = {clip[k] for clip in tl["video"] for k in ("source", "audio_source") if clip.get(k)}
     for role in ("bgm", "sfx", "narration"):
-        for seg in (tl.get("audio") or {}).get(role) or []:
-            refs.add(seg.get("file") or seg["source"])
+        if audio.get(role):  # entries without a file are skipped on the tracks too
+            audio[role] = [seg for seg in audio[role] if seg.get("file") or seg.get("source")]
+            refs.update(seg.get("file") or seg["source"] for seg in audio[role])
     tl["sources"] = {ref: str(resolve_source(timeline, ref, base_dir).expanduser().resolve()) for ref in refs}
     src, wav = work / "mix.json", work / "master.wav"
     src.write_text(json.dumps(tl, ensure_ascii=False), encoding="utf-8")
-    subprocess.run([sys.executable, str(Path(__file__).with_name("render.py")), str(src),
-                    "--audio-only", "--out", str(wav)], check=True, stdout=subprocess.PIPE)
+    res = subprocess.run([sys.executable, str(Path(__file__).with_name("render.py")), str(src), "--audio-only", "--out", str(wav)],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, encoding="utf-8", errors="replace")
+    if res.returncode:
+        why = (res.stderr.strip().splitlines() or ["unknown error"])[-1]
+        raise RuntimeError(f"master 混音失败（{why}）。请修正时间线，或用 --audio-mode editable 只导出分轨")
     return wav
 
 
