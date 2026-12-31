@@ -287,3 +287,29 @@ def test_v1_1_multisource_tighten_separate_reaction_guard_and_beats_chorus(tmp_p
     assert snapped["video"][0]["out"] <= 4.05 - 0.04
     assert snapped["video"][1]["out"] == 9.0  # locked untouched
     assert len(snapped["audio"]["bgm"]) == 2 and snapped["audio"]["bgm"][1]["in"] == 18.0
+
+
+def test_pan_follows_the_clip_when_companions_cut_it() -> None:
+    import _common
+    import reframe
+
+    pan = {"from": [0.2, 0.5], "to": [0.8, 0.5], "start_s": 1.0, "end_s": 5.0}
+    host = {"id": "c1", "source": "s1", "in": 0.0, "out": 8.0, "audio": "keep", "pan": pan}
+    segs = [{"id": 1, "start": 0.4, "end": 2.0, "text": "一"}, {"id": 2, "start": 5.0, "end": 7.0, "text": "二"}]
+    cut, _ = tighten.tighten_dialogue_clips([dict(host)], segs)
+    split, n = reframe._split_clips_on_native_cuts([dict(host)], {"s1": [3.0]})
+    insert, rep = tighten.apply_reaction_inserts(
+        {"video": [dict(host)], "canvas": {"fps": "25"}},
+        [{"id": "rx", "at": 3.0, "source": "s2", "in": 1.0, "out": 3.0}], cold_open_s=0.0)
+    snapped, adj = beats.snap_timeline_to_beats(
+        {"canvas": {"fps": "25"}, "video": [{**host, "pan": {**pan, "end_s": 8.0}}, {"id": "c2", "source": "s2", "in": 0.0, "out": 3.0}],
+         "audio": {}}, {"downbeats_s": [7.8], "beats_s": [7.8]}, lead_frames=0)
+    assert len(cut) == 2 and n == 1 and rep[0]["status"] == "applied" and adj
+    for clip in [*cut, *split, *insert["video"], *snapped["video"]]:
+        _common.parse_pan(clip.get("pan"), clip_dur=float(clip["out"]) - float(clip["in"]))  # raises when the window is stale
+    # The split pieces meet at the same framing, so the move stays continuous across the new join.
+    assert split[0]["pan"]["to"] == split[1]["pan"]["from"] == [0.5, 0.5]
+
+    short = {**host, "out": 0.9}
+    _common.slice_pan(short, 8.0, 0.0, 0.9)
+    assert "pan" not in short and short["focus"] == [0.2, 0.5]

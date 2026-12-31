@@ -28,6 +28,7 @@ __all__ = [
     "parse_focus",
     "parse_fps",
     "parse_pan",
+    "slice_pan",
     "probe_media",
     "resolve_source",
     "run_cmd",
@@ -211,6 +212,24 @@ def parse_pan(pan: Any, clip_dur: float | None = None) -> dict[str, Any] | None:
     return {"from": p_from, "to": p_to, "start_s": t0, "end_s": min(t1, clip_dur) if clip_dur is not None else t1}
 
 
+def slice_pan(clip: dict[str, Any], old_dur: float, t0: float, t1: float) -> None:
+    """Rebase `clip["pan"]` in place after trimming to clip-relative `[t0, t1]`; moves under 0.35s become a static `focus`."""
+    p = parse_pan(clip.get("pan"), clip_dur=old_dur)
+    if p is None or (t0 <= 1e-6 and t1 >= old_dur - 1e-6):
+        return
+
+    def at(t: float) -> list[float]:
+        u = max(0.0, min(1.0, (t - p["start_s"]) / (p["end_s"] - p["start_s"])))
+        return [round(a + (b - a) * u * u * (3 - 2 * u), 4) for a, b in zip(p["from"], p["to"])]
+
+    lo, hi = max(t0, p["start_s"]), min(t1, p["end_s"])
+    if hi - lo < 0.35:
+        del clip["pan"]
+        clip["focus"] = at((t0 + t1) / 2)
+    else:
+        clip["pan"] = {"from": at(lo), "to": at(hi), "start_s": round(lo - t0, 4), "end_s": round(hi - t0, 4)}
+
+
 def cover_crop_filter(aspect_ratio: float, focus: Any = None) -> str:
     """Crop source frame to `aspect_ratio` centering the window on normalized subject `focus` `[cx, cy]`."""
     fx, fy = parse_focus(focus) or (0.5, 0.5)
@@ -259,7 +278,8 @@ def check_cold_open_hollow(spans: Sequence[dict[str, Any]], *, tol_s: float = 1.
         if str(prev["source"]) != h_src or str(cur["source"]) != h_src:
             continue
         p_out, c_in = float(prev["out"]), float(cur["in"])
-        if c_in > p_out - 0.1 and abs(p_out - a) <= tol_s and abs(c_in - b) <= tol_s:
+        removed = min(c_in, b) - max(p_out, a)  # 钩子被正文真正剪掉的长度
+        if removed >= 0.5 * (b - a) and abs(p_out - a) <= tol_s and abs(c_in - b) <= tol_s:
             hints.append({
                 "check": "visual_health", "code": "cold_open_body_hollow",
                 "clip_ids": [hook["id"], prev["id"], cur["id"]],

@@ -310,3 +310,31 @@ def test_native_check_detects_frame_loss_and_aac_priming(sample_timeline, tmp_pa
     assert check_export(sample_timeline, fixed, wav)["status"] == "ok"
     with pytest.raises(FileExistsError):
         check_export(sample_timeline, movie, wav, fixed)
+
+
+def test_pan_is_framed_statically_and_missing_audio_is_named(sample_timeline):
+    sample_timeline["canvas"]["viewport"] = {"fit": "cover"}
+    sample_timeline["video"][0]["pan"] = {"from": [0.1, 0.5], "to": [0.5, 0.5], "start_s": 1.0, "end_s": 3.0}
+    sample_timeline["audio"]["narration"].append({"id": "n2", "at": 7.0, "text": "还没合成"})
+    content, _, notes = jy.build_draft(sample_timeline, probe=_fake_probe)
+    panned = next(t for t in content["tracks"] if t["name"] == "video")["segments"][0]["clip"]
+    static = {**sample_timeline["video"][0], "focus": [0.3, 0.5]}
+    expected, _ = jy._video_framing_to_jy(static, {"fit": "cover"}, 1080, 1920, 1920, 1080)
+    assert panned["transform"] == expected["transform"]
+    assert any("v1" in n and "pan" in n for n in notes) and any("n2" in n for n in notes)
+
+
+def test_master_failure_names_the_way_out(sample_timeline, tmp_path, monkeypatch):
+    import subprocess
+
+    import _jy_media
+    seen = {}
+
+    def fail(cmd, **_kw):
+        seen["timeline"] = json.loads(Path(cmd[2]).read_text(encoding="utf-8"))
+        return subprocess.CompletedProcess(cmd, 1, None, "ValueError: clip v1 out exceeds source\n")
+    monkeypatch.setattr(_jy_media.subprocess, "run", fail)
+    sample_timeline["audio"]["narration"].append({"id": "n2", "at": 7.0, "text": "还没合成"})
+    with pytest.raises(RuntimeError, match="out exceeds source.*--audio-mode editable"):
+        _jy_media._render_master(sample_timeline, tmp_path, tmp_path)
+    assert [n["id"] for n in seen["timeline"]["audio"]["narration"]] == ["n1"]

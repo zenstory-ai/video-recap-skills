@@ -20,7 +20,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from _audio import ducking_keyframes
-from _common import parse_focus, parse_fps, timeline_video_spans
+from _common import parse_focus, parse_fps, parse_pan, timeline_video_spans
 from _jy_media import check_export, default_id, prepare_media, template, use_master
 
 __all__ = ["us", "build_draft", "export_timeline_to_jianying", "main"]
@@ -256,7 +256,12 @@ def _populate_tracks(ctx: _DraftBuilder, timeline: dict, base_dir: Path | None, 
             raise ValueError(f"JianYing video source has no probed duration: {path}")
         mat_id = ctx.new_id()
         mat = template("video")
-        jy_clip, mat_crop = _video_framing_to_jy(clip, (timeline.get("canvas") or {}).get("viewport") or {}, ctx.width, ctx.height, w or ctx.width, h or ctx.height)
+        viewport = (timeline.get("canvas") or {}).get("viewport") or {}
+        pan = parse_pan(clip.get("pan"), clip_dur=dur) if str(viewport.get("fit") or "").lower() == "cover" else None
+        if pan:
+            clip = {**clip, "focus": [(a + b) / 2 for a, b in zip(pan["from"], pan["to"])]}
+            ctx.notes.append(f"{clip.get('id') or os.path.basename(path)} 的 pan 未映射，按起止中点定镜，请在剪映补位置关键帧")
+        jy_clip, mat_crop = _video_framing_to_jy(clip, viewport, ctx.width, ctx.height, w or ctx.width, h or ctx.height)
         mat.update({"duration": int(src_dur_us), "height": h or ctx.height, "id": mat_id,
                     "material_name": os.path.basename(path), "path": path, "width": w or ctx.width})
         if mat_crop:
@@ -294,6 +299,7 @@ def _populate_tracks(ctx: _DraftBuilder, timeline: dict, base_dir: Path | None, 
         for seg in audio.get(role) or []:
             ref = seg.get("file") or seg.get("source")
             if not ref:
+                ctx.notes.append(f"{role} {seg.get('id') or ''} 没有音频文件，已跳过")
                 continue
             path = _resolve_ref(timeline, ref, base_dir)
             mat_dur_us, _, _ = ctx.probe(path)

@@ -18,7 +18,7 @@ Status: implemented
   - 解说和原声各抽几段用 `ffmpeg -af ebur128` 量，差 1 dB 以上就调；
   - BGM 选纯音乐，全片一条连续循环，原声段和旁白下都不压低（`mix.duck.bgm_under_narration` 不低于 BGM `gain`），比人声低约 18 dB；
   - 曲子比片短时先交叉淡化接长。
-- **`recap.narration_gain`**：`plan.py voice` 把它写进每句旁白的 `gain`，重跑 `voice` 不丢。
+- **`recap.narration_gain`**：1.2.0 起已移除（#229），旁白与原声响度由默认开启的 `mix.auto_balance_voices` 拉齐。
 - **通读与验收补充**：通读清单加「长定语开头改成先说人再说事」「旁白开头不重复刚听完的原声词组」；`plan.py qa` 的对上标准加「画面是这个小句那一刻，不是下半句的画面」。
 
 ## Alternatives considered

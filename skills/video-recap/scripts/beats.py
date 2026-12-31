@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from _audio import pcm_rms_20ms
-from _common import has_tool, load_json, parse_fps, probe_media, resolve_source, save_json, timeline_video_spans
+from _common import has_tool, load_json, parse_fps, probe_media, resolve_source, save_json, slice_pan, timeline_video_spans
 
 __all__ = [
     "analyze_bgm_beats",
@@ -325,6 +325,7 @@ def snap_timeline_to_beats(
                 cand, delta, new_out = chosen
                 clip["out"] = new_out
                 cur_dur = (new_out - float(clip["in"])) / speed
+                slice_pan(clip, orig_dur, 0.0, cur_dur)
                 adjustments.append({
                     "clip_id": clip.get("id", f"v{idx + 1}"),
                     "old_end_s": round(natural_end, 4),

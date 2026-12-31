@@ -10,22 +10,36 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-30
+
+竖屏取景可以缓移，成片切点逐帧复核，剪映导出补齐裁切、混音与透明素材。已预乘 Alpha 的 `.mov` 叠层导出剪映前需标记 `alpha_mode: "premultiplied"`，用过 `recap.narration_gain` 的工程请看 `Removed`，其余工程无需迁移。
+
 ### Added
 
-- **通用剪辑方法论与轻质检护栏（`references/craft/*`、`SKILL.md`、`docs/production-boundaries.md`、`check.py`）**：补充信息密度节奏、1–2s 因果动作桥禁删与删减优先级、倒叙冷开场防贴脸复读与同义弱重复去重、首稿 ~5%（约 3 秒）时长余量、原声切口余量遇邻句/换镜即止、脱稿盲审与成片实际画幅拼图复核；`docs/production-boundaries.md` 明确原生连续快切与人为残段边界及音频切口检测须早于静音门控；`check.py` 新增 `opening_immediate_repeat` 软提示（片头 1–2 段 <=4.5s 与紧接正文首镜同源重叠 >=0.4s 时仅标 `warn` 不阻断）。
-- **横转竖 `pan` 缓移与裁后接缝 4 连帧自审（`render.py`、`check.py`、`_vision.py`）**：`video[]` 新增可选 `pan: {"from", "to", "start_s", "end_s"}`（`end_s - start_s >= 0.35s`），`_clip_vfilter` 用 FFmpeg `crop` smoothstep 表达式缓入缓出；`check.py --inspect-dir` 自动将所有 `pan` 段（起/33%/67%/止）与同源相邻换 `focus`（`>= 0.06`）接缝（切前 0.24s / 末帧 / 切后首帧 / 0.40s）裁出 4 连帧 `transitions_preview.jpg`（最多 10 行，纯静态跳过）。
-- **确定性物理结构检查与 16kHz 听审音频（`check.py`、`_common.py`、`_subtitles.py`）**：新增冷开场钩子正文原位挖空检测（`cold_open_body_hollow`）、`< 0.24s` 短残镜告警、对白/解说区 `> 12s` 字幕长空窗（`subtitle_long_gap`）与 `< 40ms` 无句末标点截尾（`subtitle_tail_truncated`）；`check.py --inspect-dir` 顺手导出 16kHz 单声道 `audio_qa_16k.wav` 并写入 `review_hints` 供多模态音频听查。
-- **外挂 `.srt` 波形对齐与上游 YuNet 人脸参考（`transcribe.py --align`、`probe.py --faces`）**：`transcribe.py` 支持用本地 Whisper 词级时间戳修正外挂手工字幕偏移；`probe.py --faces` 输出每段 `eye_cx` 与双人 `face_pair` 到 `probe.json` 供 Agent 参考（不进入 `render.py`）。
-- **参考拆片与解说生产产物契约闭环（`analyze_reference.py`、`_baseline.py`、`probe.py`、`check.py`）**：`video-reference` 新增前 3 秒 6 格细抽帧（`hook_3s.jpg`）、画幅与黑边版式检测（`layout`）、下游软起点建议（`recap_hints`）以及多条参考片批量拆解/`--aggregate` 中位数风格基线；`video-recap` 的 `SKILL.md`、`probe.py --reference` 与 `check.py --reference` 正式消费 `REFERENCE_NOTES.md` 和 `reference_metrics.json`，并在 `out/qa/report.html` 展示非阻断的「成片 vs 参考基线对照」表与参考拼图。
-- `check.py` 逐帧扫描实际成片，在切点复核页标出短暂插镜、提前或延后切换，提供时间码、逐帧拼图和返修建议。四种片型共用同一套复看流程，提示不改变技术验收结果。
-
-### Fixed
-
-- 修复剪映草稿非对称裁切偏移、配乐越界黑尾、非零入点循环缺口、双行花字反序和直通 Alpha MOV 渐变过亮。新增原生 MP4 帧数核验及 AAC 起始补偿检查，可无损另存修正副本。
+- **横转竖缓移**：`video[]` 新增可选 `pan: {"from", "to", "start_s", "end_s"}`，画面在两个焦点间缓入缓出，时长至少 0.35 秒，`canvas.viewport.fit` 为 `cover` 时生效。`tighten.py`、`reframe.py --split-on-cuts` 与 `beats.py` 剪短片段时会同步换算缓移窗口。剪映草稿暂不映射缓移，按起止中点定镜并提示补关键帧。
+- **切点逐帧复核**：`check.py` 逐帧扫描实际成片，标出短暂插镜、提前或延后切换，提供时间码、逐帧拼图和返修建议。`--inspect-dir` 另外生成缓移与换焦点接缝的四连帧 `transitions_preview.jpg`，以及供听审的 16kHz 单声道 `audio_qa_16k.wav`。这些提示不改变技术验收结果。
+- **结构提示**：`check.py` 新增正文挖空冷开场钩子（`cold_open_body_hollow`）、片头与紧接正文重复（`opening_immediate_repeat`）、对白或解说区超过 12 秒无字幕（`subtitle_long_gap`）和末句疑似截断（`subtitle_tail_truncated`）四项非阻断提示。
+- **外挂字幕对齐**：`transcribe.py --align` 用本机 Whisper 的词级时间戳修正 `.srt` 偏移。没有可用 Whisper、识别超时或找不到可信边界时保留原时间，并给出提示。
+- **人脸参考**：`probe.py --faces` 输出每段的 `eye_cx` 与双人 `face_pair`，供选择构图。首次使用会下载 YuNet 权重，不上传素材，可用 `--no-download` 关闭。
+- **参考片对照**：`video-reference` 支持一次拆多条参考片或用 `--aggregate` 汇总风格基线，新增前 3 秒抽帧 `hook_3s.jpg`、画幅与黑边检测和剪辑起点建议。`probe.py --reference` 与 `check.py --reference` 读取这份结果，在 `out/qa/report.html` 并排展示。
+- **剪映成片核验**：`export_jianying.py --check-export` 核对剪映原生导出的 MP4 帧数，`--master-wav` 检查 AAC 起始补偿，`--repair-to` 无损另存修正副本。
+- **剪辑方法**：补充信息密度节奏、动作衔接保护、冷开场去重、首稿时长余量、原声切口和脱稿盲审。
 
 ### Changed
 
-- 剪映按主画面终点截短各轨并提示。显式指定响度或真峰时默认播放标准混音，静音保留分轨，可用 `--audio-mode editable` 直接混剪。macOS 的 `--no-bundle-media` 优先克隆本地素材，不能克隆时复制。
+- **剪映混音轨**：时间线写了响度或真峰目标时，草稿默认播放标准混音，分轨静音保留，`--audio-mode editable` 可直接混剪。混音先由 `render.py` 渲染，出入点越界、有声变速等渲染不了的时间线会停止导出并说明原因，可改用 `--audio-mode editable`。空 `video[]` 不再导出。
+- **剪映透明素材**：含 Alpha 的 `.mov` 叠层默认按直通透明度处理，并生成预乘副本。*升级*：素材已预乘的，在 `overlays[]` 写 `alpha_mode: "premultiplied"`，否则半透明部分会偏暗。叠层视频自带的声音在草稿中静音。
+- 剪映按主画面终点截短各轨并提示。macOS 的 `--no-bundle-media` 优先克隆本地素材，不能克隆时复制。
+- `reference_metrics.json` 升到 `schema_version: 2`，单片字段只增不减，旧文件仍可用于 `--aggregate` 与 `check.py --reference`。需要画幅建议时请重新拆解。多次传 `--srt` 时按顺序对应各视频。
+- 短残镜提示阈值由 0.25 秒调为 0.24 秒，25fps 下 6 帧镜头不再提示。
+
+### Removed
+
+- 移除 `recap.narration_gain`。旧工程里的该字段会被忽略，`plan.py voice` 不再据此写逐句 `gain`，旁白与原声响度由默认开启的 `mix.auto_balance_voices` 拉齐。需要微调时，在最后一次 `voice` 之后改 `audio.narration[].gain`。
+
+### Fixed
+
+- 修复剪映草稿非对称裁切偏移、配乐越界黑尾、非零入点循环缺口、双行花字反序和直通 Alpha MOV 渐变过亮。
 
 ## [1.1.0] - 2026-12-20
 
@@ -701,7 +715,8 @@ recap feels like a recap, not captions over a clip.
   MiMo API key. Five independent skills (understanding, script, cut, voiceover, assemble)
   plus a thin orchestrator; optional 剪映 draft export.
 
-[Unreleased]: https://github.com/zenstory-ai/video-recap-skills/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/zenstory-ai/video-recap-skills/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/zenstory-ai/video-recap-skills/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/zenstory-ai/video-recap-skills/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/zenstory-ai/video-recap-skills/compare/v0.10.0...v1.0.0
 [0.10.0]: https://github.com/zenstory-ai/video-recap-skills/compare/v0.9.0...v0.10.0

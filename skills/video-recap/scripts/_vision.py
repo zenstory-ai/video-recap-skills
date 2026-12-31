@@ -23,7 +23,7 @@ __all__ = [
     "detect_timeline_faces_at",
     "extract_bgr_frame",
     "map_source_box_to_canvas",
-    "probe_video_faces",
+    "probe_video_faces", "span_edge_focus",
 ]
 
 _YOLOX_SESSIONS: dict[str, Any] = {}
@@ -408,7 +408,7 @@ def cut_sheet(media: Path, fps: float, first: int, end: int, total: int, directo
     return path
 
 
-def _span_edge_focus(span: dict[str, Any], side: str) -> tuple[float, float]:
+def span_edge_focus(span: dict[str, Any], side: str) -> tuple[float, float]:
     pan = span["clip"].get("pan")
     if pan is not None:
         try:
@@ -427,16 +427,17 @@ def build_transitions_preview(
     if dur <= 0 or not spans or not has_tool("ffmpeg"):
         return None
     dt = 1.0 / max(1.0, float(fps or 25.0))
-    hi = max(0.0, dur - 0.5 * dt)
+    # -ss lands on the first frame with PTS >= t, so ask a quarter frame before the wanted PTS.
+    hi = max(0.0, min(dur, float(spans[-1]["timeline_end"])) - 1.25 * dt)
     rows: list[list[float]] = []
     for i, sp in enumerate(spans):
         if i > 0 and str(spans[i - 1]["source"]) == str(sp["source"]):
-            f0, f1 = _span_edge_focus(spans[i - 1], "end"), _span_edge_focus(sp, "start")
+            f0, f1 = span_edge_focus(spans[i - 1], "end"), span_edge_focus(sp, "start")
             if math.hypot(f1[0] - f0[0], f1[1] - f0[1]) >= 0.06:
                 seam = float(sp["timeline_start"])
-                p_start = float(spans[i - 1]["timeline_start"])
-                c_end = max(seam, float(sp["timeline_end"]) - dt)
-                rows.append([max(p_start, seam - 0.24), max(p_start, seam - dt), min(hi, seam + 0.002), min(hi, min(c_end, seam + 0.40))])
+                p_start = float(spans[i - 1]["timeline_start"]) - 0.25 * dt
+                c_end = max(seam, float(sp["timeline_end"]) - 1.25 * dt)
+                rows.append([max(p_start, seam - 0.24), max(p_start, seam - 1.25 * dt), min(hi, seam - 0.25 * dt), min(hi, min(c_end, seam + 0.40))])
         if sp["clip"].get("pan") is not None:
             try:
                 p = parse_pan(sp["clip"].get("pan"), clip_dur=float(sp["duration"]))
@@ -444,7 +445,7 @@ def build_transitions_preview(
                 p = None
             if p is not None:
                 p0 = min(hi, float(sp["timeline_start"]) + p["start_s"])
-                p1 = max(p0, min(hi, float(sp["timeline_start"]) + p["end_s"] - 0.5 * dt))
+                p1 = max(p0, min(hi, float(sp["timeline_start"]) + p["end_s"] - 1.25 * dt))
                 rows.append([p0, p0 + (p1 - p0) / 3.0, p0 + 2.0 * (p1 - p0) / 3.0, p1])
     if not rows:
         return None
@@ -490,10 +491,12 @@ def probe_video_faces(
             warns.extend(fw)
             if not faces and any(w.startswith(("yunet_unavailable", "yunet_inference_failed")) for w in fw):
                 return {"status": "unavailable", "warnings": list(dict.fromkeys(warns)), "segments": []}
+            if "frame_unavailable" in fw:
+                continue
         ranked = sorted(faces or (), key=lambda f: (float(f["bbox"][2]) * float(f["bbox"][3]), float(f.get("score") or 0.0)), reverse=True)
         eye_cx = round(float(ranked[0]["eye_center"][0]), 4) if ranked else None
         eye_cy = round(float(ranked[0]["eye_center"][1]), 4) if ranked else None
         pair = sorted(ranked[:2], key=lambda f: float(f["eye_center"][0])) if len(ranked) >= 2 else []
         face_pair = [round(float(pair[0]["eye_center"][0]), 4), round(float(pair[1]["eye_center"][0]), 4)] if pair else None
         out.append({"in": round(a, 3), "out": round(b, 3), "at_s": at, "face_count": len(ranked), "eye_cx": eye_cx, "eye_cy": eye_cy, "face_pair": face_pair})
-    return {"status": "ok", "warnings": list(dict.fromkeys(warns)), "segments": out}
+    return {"status": "ok" if out or not segs else "unavailable", "warnings": list(dict.fromkeys(warns)), "segments": out}

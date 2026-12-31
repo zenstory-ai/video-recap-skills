@@ -349,3 +349,23 @@ def test_deterministic_structural_checks_cold_open_hollow_short_clip_and_subtitl
     assert _subtitles.check_subtitle_structure(subs_clean, 18.0, tl_sub, spans_sub) == []
     spans_montage = [{"id": "m1", "source": "s1", "in": 0.0, "out": 20.0, "timeline_start": 0.0, "timeline_end": 20.0, "clip": {"audio": "mute"}}]
     assert _subtitles.check_subtitle_structure([], 20.0, {"audio": {}}, spans_montage) == []
+
+
+def test_structure_hints_ignore_continuous_body_and_closing_quotes() -> None:
+    import _common
+    import _subtitles
+
+    def span(sid: str, a: float, b: float) -> dict:
+        return {"id": sid, "source": "s1", "in": a, "out": b, "timeline_start": 0.0}
+    # The body plays straight through the hook range; a split near it is not a hole.
+    assert _common.check_cold_open_hollow([span("h", 10.0, 11.0), span("b1", 5.0, 10.5), span("b2", 10.5, 20.0)]) == []
+    subs = [{"start": 0.0, "end": 5.0, "text": "他说：“我走了。”"}]
+    assert "subtitle_tail_truncated" not in {h["code"] for h in _subtitles.check_subtitle_structure(subs, 5.0, {}, [])}
+
+
+def test_framing_jump_compares_the_pan_edges() -> None:
+    clips = [{"id": "a", "source": "s1", "in": 0.0, "out": 2.0, "pan": {"from": [0.2, 0.5], "to": [0.7, 0.5]}},
+             {"id": "b", "source": "s1", "in": 3.0, "out": 5.0, "focus": [0.7, 0.5]}]
+    assert check._framing_hints({"video": clips}, None) == []
+    clips[1]["focus"] = [0.2, 0.5]
+    assert [h["code"] for h in check._framing_hints({"video": clips}, None)] == ["same_source_framing_jump"]

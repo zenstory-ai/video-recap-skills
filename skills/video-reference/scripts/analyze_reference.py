@@ -392,7 +392,7 @@ def analyze_reference(
     )
 
     layout = probe_layout(video, source["width"], source["height"], duration)
-    out_root = Path(out_dir)
+    out_root = Path(out_dir).resolve()  # sheet paths are read later from other directories
     sheet = None if no_sheet else render_contact_sheet(
         video, out_root / "contact_sheet.jpg", duration=duration, cols=cols, rows=rows,
     )

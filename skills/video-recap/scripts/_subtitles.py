@@ -353,7 +353,7 @@ def check_subtitle_structure(
             hints.append({"check": "subtitle_and_timing", "code": "subtitle_long_gap", "start_s": round(cursor, 3), "end_s": round(z1, 3), "duration_s": round(z1 - cursor, 3), "at_s": round(cursor, 3), "detail": f"对白/解说区 {cursor:.2f}–{z1:.2f}s 连续 {z1 - cursor:.1f}s 无字幕（>12s）"})
     if subs and dur > 0:
         last = subs[-1]
-        l_end, l_txt = float(last["end"]), str(last.get("text") or "").strip()
+        l_end, l_txt = float(last["end"]), str(last.get("text") or "").rstrip("”’\"'」』）)】》] \n")
         gap_s = dur - l_end
         if l_txt and gap_s < 0.04 and l_txt[-1] not in _SENTENCE_END_PUNCT:
             hints.append({"check": "subtitle_and_timing", "code": "subtitle_tail_truncated", "index": len(subs) - 1, "end_s": round(l_end, 3), "video_end_s": round(dur, 3), "gap_ms": round(gap_s * 1000.0, 1), "at_s": round(float(last["start"]), 3), "detail": f"末条字幕距片尾仅 {gap_s * 1000.0:.0f}ms（<40ms）且无句末标点，疑似末句截尾"})
@@ -379,6 +379,14 @@ def align_cues_with_words(
     if not cues or not w_list:
         return [dict(c) for c in cues], {"requested": True, "applied": False, "reason": "no_words", "aligned_cues": 0, "total_cues": len(cues)}
 
+    # Utterances come from every word, so a search window can never fake a boundary inside continuous speech.
+    utts: list[list[dict[str, Any]]] = []
+    for w in w_list:
+        if utts and w["start"] - utts[-1][-1]["end"] <= 0.35:
+            utts[-1].append(w)
+        else:
+            utts.append([w])
+
     def _pick_span(c0: float, c1: float, c_toks: set[str], lo: float, hi: float) -> tuple[float, float, list[dict[str, Any]]] | None:
         cand = [w for w in w_list if w["end"] >= lo and w["start"] <= hi]
         if not cand:
@@ -401,15 +409,10 @@ def align_cues_with_words(
             if best_pair is not None:
                 i, j = best_pair
                 return cand[i]["start"], cand[j]["end"], cand[i : j + 1]
-        # Cross-lingual / dubbed fallback: group nearby words into contiguous utterances and pick closest overlap.
-        utts: list[list[dict[str, Any]]] = []
-        for w in cand:
-            if utts and w["start"] - utts[-1][-1]["end"] <= 0.35:
-                utts[-1].append(w)
-            else:
-                utts.append([w])
-        best_u = min(utts, key=lambda u: abs((u[0]["start"] + u[-1]["end"]) / 2.0 - (c0 + c1) / 2.0))
-        return best_u[0]["start"], best_u[-1]["end"], best_u
+        # Cross-lingual / dubbed fallback: trust an utterance only when it is as long as the cue and inside the window.
+        near = [u for u in utts if u[0]["start"] >= lo and u[-1]["end"] <= hi and abs((u[-1]["end"] - u[0]["start"]) - (c1 - c0)) <= 0.6]
+        best_u = min(near, key=lambda u: abs((u[0]["start"] + u[-1]["end"]) / 2.0 - (c0 + c1) / 2.0), default=None)
+        return (best_u[0]["start"], best_u[-1]["end"], best_u) if best_u else None
 
     probe_shifts: list[float] = []
     for idx, c in enumerate(cues):
@@ -424,23 +427,25 @@ def align_cues_with_words(
     aligned: list[dict[str, Any]] = []
     s_shifts: list[float] = []
     e_shifts: list[float] = []
-    prev_end = 0.0
     for idx, c in enumerate(cues):
         c0, c1 = float(c["start"]), float(c["end"])
         s_c0, s_c1 = c0 + g_shift, c1 + g_shift
-        nxt_c0 = float(cues[idx + 1]["start"]) + g_shift if idx + 1 < len(cues) else None
-        lo = max(prev_end, s_c0 - 0.55)
+        # Bilingual / overlapping cues share speech on purpose: only sequential neighbours bound each other.
+        nxt_c0 = next((float(n["start"]) + g_shift for n in cues[idx + 1:] if float(n["start"]) >= c1 - 0.05), None)
+        floor = max((float(a["end"]) for p, a in zip(cues[:idx], aligned) if float(p["end"]) <= c0 + 0.05), default=0.0)
+        lo = max(floor, s_c0 - 0.55)
         hi = min(s_c1 + 0.55, (s_c1 + nxt_c0) / 2.0 + 0.15) if nxt_c0 is not None else s_c1 + 0.55
         m = _pick_span(s_c0, s_c1, _norm_tokens(str(c.get("text") or "")), lo, hi)
         item = dict(c)
+        if g_shift and s_c1 > floor + 0.08:
+            item["start"], item["end"] = max(floor, round(s_c0, 4)), round(s_c1, 4)
         if m and abs(m[0] - c0) <= max_shift_s and abs(m[1] - c1) <= max_shift_s:
-            ns = max(prev_end, round(m[0], 4))
+            ns = max(floor, round(m[0], 4))
             ne = round(m[1], 4)
             if ne > ns + 0.08:
                 item["start"], item["end"], item["words"] = ns, ne, m[2]
                 s_shifts.append(ns - c0)
                 e_shifts.append(ne - c1)
-        prev_end = float(item["end"])
         aligned.append(item)
     stats = {
         "requested": True, "applied": bool(s_shifts), "aligned_cues": len(s_shifts), "total_cues": len(cues),

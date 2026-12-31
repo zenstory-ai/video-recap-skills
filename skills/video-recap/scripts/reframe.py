@@ -19,7 +19,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from _common import canvas_cover_aspect, has_tool, load_json, probe_media, resolve_source, run_cmd, save_json
+from _common import canvas_cover_aspect, has_tool, load_json, probe_media, resolve_source, run_cmd, save_json, slice_pan
 from _vision import detect_faces_bgr_with_status, detect_persons_bgr
 
 __all__ = [
@@ -338,6 +338,8 @@ def _split_clips_on_native_cuts(video: list[dict[str, Any]], cuts_map: dict[str,
             sub = json.loads(json.dumps(clip))
             sub["id"] = f"{base_id}_s{k + 1}"
             sub["in"], sub["out"] = round(pts[k], 4), round(pts[k + 1], 4)
+            spd = float(clip.get("speed") or 1.0)
+            slice_pan(sub, (c_out - c_in) / spd, (pts[k] - c_in) / spd, (pts[k + 1] - c_in) / spd)
             if base_ain is not None:
                 sub["audio_in"] = round(base_ain + (pts[k] - c_in), 4)
             if k > 0:

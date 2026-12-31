@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import urllib.error
@@ -281,7 +282,7 @@ def _try_local_whisper(media_path: Path, lang: str | None, *, word_timestamps: b
                 cmd.extend(["-l", lang])
             res = run_cmd(cmd, timeout=600)
             if word_timestamps and res.returncode == 0 and Path(f"{out_prefix}.json").is_file():
-                raw_j = json.loads(Path(f"{out_prefix}.json").read_text(encoding="utf-8"))
+                raw_j = json.loads(Path(f"{out_prefix}.json").read_text(encoding="utf-8", errors="replace"))  # older whisper.cpp splits CJK bytes across tokens
                 cues = []
                 for item in raw_j.get("transcription") or ():
                     off = item.get("offsets") or {}
@@ -417,8 +418,10 @@ def transcribe_media(
         if cuts:
             payload["visual_active_gaps"] = find_visual_active_gaps(segments, cuts, dur_s)
         mm_warn = _subtitle_duration_warning(segments, dur_s, used)
-        if mm_warn:
-            payload["warnings"] = [mm_warn]
+        warns = [mm_warn] if mm_warn else []
+        if align and not (alignment or {}).get("applied"):
+            warns.append({"code": "subtitle_align_skipped", "detail": f"--align 未生效，时间戳保持原样（{(alignment or {}).get('reason') or used}）"})
+        payload.update({"warnings": warns} if warns else {})
         if note:
             payload["note"] = note
         return payload
@@ -441,7 +444,11 @@ def transcribe_media(
             used, segs = found
             align_meta: dict[str, Any] | None = None
             if align and used == "srt":
-                w_res = _try_local_whisper(media, lang, word_timestamps=True) if info.get("has_audio") else None
+                w_res, reason = None, "local_whisper_unavailable"
+                try:
+                    w_res = _try_local_whisper(media, lang, word_timestamps=True) if info.get("has_audio") else None
+                except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
+                    reason = f"local_whisper_failed: {type(exc).__name__}"
                 if w_res is not None:
                     aligned, align_meta = align_cues_with_words(segs, _flatten_whisper_words(w_res[1]))
                     align_meta["whisper_provider"] = w_res[0]
@@ -449,7 +456,7 @@ def transcribe_media(
                     if align_meta.get("applied"):
                         used = f"srt+aligned({w_res[0]})"
                 else:
-                    align_meta = {"requested": True, "applied": False, "reason": "local_whisper_unavailable", "aligned_cues": 0, "total_cues": len(segs)}
+                    align_meta = {"requested": True, "applied": False, "reason": reason, "aligned_cues": 0, "total_cues": len(segs)}
             return _finalize("ok", used, segs, alignment=align_meta)
 
     return _finalize("unavailable", "none", [], "No sidecar SRT, embedded subtitle, local whisper CLI, or ASR_API_URL configured.")
