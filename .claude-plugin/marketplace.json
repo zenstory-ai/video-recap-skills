@@ -3,12 +3,12 @@
   "owner": {
     "name": "PiteChen"
   },
-  "description": "Four-layer AI video editing and recap skill pack across 4 playbooks (montage, dialogue fastcut, commentary short, long-form recap), atomic CLIs (tighten, separate, beats, reframe, kinetic text, dual-layer QA), local open-source ONNX models, and timeline.json v3. 四层体系化 AI 视频剪辑与解说技能包：四大片型 Playbook、极简拉片、去空隙精剪/人声分离/BGM卡点/横转竖/通用花字原子 CLI、全维度双层质检与剪映导出。",
+  "description": "Local-first AI video editing, narration, and reference analysis skill pack: 4 format playbooks (montage, dialogue fast-cut, short commentary, long-form recap), vocal separation, beat snapping, ONNX vertical reframing, motion text, HTML review report, and JianYing / CapCut draft export via timeline.json v3. 本地优先的 AI 视频剪辑、解说与参考拆片技能包：覆盖混剪、对白快剪、快节奏解说与长篇解说，提供人声分离、频谱卡点、横转竖构图、动态花字、本地看片质检页与剪映 / CapCut 多轨草稿导出。",
   "plugins": [
     {
       "name": "video-recap-skills",
       "source": "./",
-      "description": "Four-layer AI video editing and recap skill pack across 4 playbooks (montage, dialogue fastcut, commentary short, long-form recap), atomic CLIs (tighten, separate, beats, reframe, kinetic text, dual-layer QA), local open-source ONNX models, and timeline.json v3. 四层体系化 AI 视频剪辑与解说技能包：四大片型 Playbook、极简拉片、去空隙精剪/人声分离/BGM卡点/横转竖/通用花字原子 CLI、全维度双层质检与剪映导出。",
+      "description": "Local-first AI video editing, narration, and reference analysis skill pack: 4 format playbooks (montage, dialogue fast-cut, short commentary, long-form recap), vocal separation, beat snapping, ONNX vertical reframing, motion text, HTML review report, and JianYing / CapCut draft export via timeline.json v3. 本地优先的 AI 视频剪辑、解说与参考拆片技能包：覆盖混剪、对白快剪、快节奏解说与长篇解说，提供人声分离、频谱卡点、横转竖构图、动态花字、本地看片质检页与剪映 / CapCut 多轨草稿导出。",
       "homepage": "https://github.com/zenstory-ai/video-recap-skills",
       "license": "MIT"
     }

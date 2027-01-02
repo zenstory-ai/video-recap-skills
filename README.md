@@ -33,8 +33,6 @@
 
 https://github.com/user-attachments/assets/f3c2df0c-6869-4f5b-8f4c-cce70b58b667
 
-> 上方 59 秒横屏解说示例《这一秒过火》由早期 v0.7 版本制作，归档说明见 [examples/guohuo-60s/](examples/guohuo-60s/)。
-
 把本地视频和剪辑要求直接发给编程 Agent，它就能完成从拉片看图到成片渲染的全过程：先读字幕与定向抽帧摸清剧情，和你核对开场钩子和文字稿，再执行精剪、人声分离、横转竖构图、配音混音与字幕包装，最后输出成片、本地看片对比页以及剪映多轨草稿。整个仓库把编导判断留给多模态 Agent，把确定性的音视频处理收口到一组本地命令行工具里，所有环节围绕同一份 `timeline.json` 协作，改一处镜头或一句台词只需局部重跑。
 
 ## 能剪什么片子
@@ -43,19 +41,19 @@ https://github.com/user-attachments/assets/f3c2df0c-6869-4f5b-8f4c-cce70b58b667
 
 - **高燃卡点混剪（30–60 秒）**：去掉原声，靠强节奏音乐与情绪曲线推进。开场前 3 秒先把最抓人的动作或结果前置，再靠频谱分析跳过平淡前奏，把切点对齐重拍并在高潮自然切入副歌，同时避开无声张嘴说话特写。
 - **原声对白快剪（30–90 秒）**：保留演员原声对白，用 Demucs 先把原片背景音乐和人声分离，只留干净对白再铺新配乐，避免两首音乐打架。工具会自动压掉句间死空隙并在声音低谷落刀，删掉寒暄与过场，仅在单镜头偏长时按需插入两三秒听者反应镜。
-- **快节奏剧情解说（1–2 分钟）**：用强冲突钩子和高密度说书旁白带节奏，同时留出 1–3 段完整不截字的爆点原声。旁白与原声混排时自动用双色字幕区分，支持不超过 1.15 倍的适度提速配音、自动拉齐响度，以及自动避开人脸和底栏字幕的重点词弹出花字。
+- **快节奏剧情解说（1–2 分钟）**：用强冲突钩子和高密度说书旁白带节奏，同时留出 1–3 段完整不截字的爆点原声。旁白与原声混排时自动用双色字幕区分，支持合成期不超过 1.15 倍的适度语速设定（渲染期不强压音频）、自动拉齐响度，以及自动避开人脸和底栏字幕的重点词弹出花字。
 - **长篇跨集连续解说（15–40 分钟）**：适合 10–40 集电视剧或短剧的“一口气看完”。每集先压缩成 10–20 行的精简拉片笔记，通读串起主线与人物关系后再写分段大纲和通读稿，按实测配音时长逐句配镜、自动分块渲染并加上章节卡。
 
 ## 一套片子怎么跑下来
 
-1. **拉片摸底与先核稿再渲染**：开工前先检查素材、字幕时长是否与视频错配以及本机工具环境。接着按自然停顿把字幕切成易读文本块，并结合场景切点标出“十秒以上没台词但镜头切换密集”的动作高光段，只对选中的候选段抽帧核实。如果授权联网，Agent 可以先查角色关系和剧集脉络，但真正剪进成片的事件和台词一律以本片字幕和抽帧事实为准。开剪前会先和你对齐开场钩子、主线和纯文字旁白稿，确认后再跑配音、人声分离与渲染，减少返工。
-2. **精剪、声音与横转竖构图**：剪辑阶段按片型调用对应工具完成去空隙、声画错开反应镜、Demucs 分离与对白补声、音乐重拍对齐等处理。横屏转竖屏时，由 Agent 看图决定每段保留哪位角色，再由本地开源小模型 YuNet 和 YOLOX-s 分别识别人脸关键点与人物头肩框来精修静态居中位置，并支持按原生切点自动拆段，避免正反打镜头切丢说话人；人工调好的镜头可锁定防覆盖。混音阶段自动拉齐旁白与原声响度、保持配乐平稳垫底，需要提亮灰蒙画面时也只微调亮度对比度而不偏肤色。
-3. **动态花字与 Remotion 叠加**：需要画面文字强调时，内置重点词弹出、情绪短标题与章节卡三类通用开源样式，自动避开人脸、底栏字幕和画面四角台标。装有 Node 环境时，这些文字数据会直接同步给 Remotion 模板渲染流畅动效，否则优雅退回静态透明图层。
-4. **本地看片质检与剪映草稿导出**：渲染完成后，`check.py` 会把真正的文件损坏判为失败，而把闪帧、切点漏出的残镜头、话没说完、张嘴配旁白、竖屏裁丢人脸、封面清晰度亮度、镜头抖动和字幕超行等需要人工拿主意的问题按秒数汇总，并生成单文件本地看片页 `out/qa/report.html`——内置播放器、问题时间点一键跳转、全部抽帧拼图，还能把新旧两版视频并排做同步盲评。需要手动精修时，一键导出分轨清晰的剪映 / CapCut 草稿，完整保留竖屏裁切构图、可编辑花字、自动生成的标准响度混音轨与静音保留的分轨素材，并附带导出后成片帧数与 AAC 音画偏移检查工具。
+1. **拉片摸底与先核稿再渲染**：开工前先检查素材、字幕时长是否与视频错配以及本机工具环境；外挂字幕存在时间偏移时可用本机 Whisper 做词级对齐。接着按自然停顿把字幕切成易读文本块，并结合场景切点标出“十秒以上没台词但镜头切换密集”的动作高光段，只对选中的候选段抽帧核实。如果授权联网，Agent 可以先查角色关系和剧集脉络，但真正剪进成片的事件和台词一律以本片字幕和抽帧事实为准。开剪前会先和你对齐开场钩子、主线和纯文字旁白稿，确认后再跑配音、人声分离与渲染，减少返工。
+2. **精剪、声音与横转竖构图**：剪辑阶段按片型调用对应工具完成去空隙、声画错开反应镜、Demucs 分离与对白补声、音乐重拍对齐等处理。横屏转竖屏时，由 Agent 看图决定每段保留哪位角色，再由本地开源小模型 YuNet 和 YOLOX-s 分别识别人脸关键点与人物头肩框来精修主体居中位置，支持镜头内平滑缓移（`pan`）以及按原生切点自动拆段，避免正反打镜头切丢说话人；人工调好的镜头可锁定防覆盖。混音阶段自动拉齐旁白与原声响度、保持配乐平稳垫底，需要提亮灰蒙画面时也只微调亮度对比度而不偏肤色。
+3. **动态花字与 Remotion 叠加**：需要画面文字强调时，内置重点词弹出、情绪短标题与章节卡三类动态文字样式，自动避开人脸、底栏字幕和画面四角台标。装有 Node 环境时，这些文字数据会直接同步给 Remotion 模板渲染流畅动效，否则优雅退回静态透明图层。
+4. **本地看片质检与剪映草稿导出**：渲染完成后，`check.py` 会把真正的文件损坏判为失败，而把闪帧、切点漏出的残镜头、话没说完、张嘴配旁白、竖屏裁丢人脸、封面清晰度亮度、镜头抖动和字幕超行等需要人工拿主意的问题按秒数汇总，输出缓移与换焦点接缝四连帧预览，并生成单文件本地看片页 `out/qa/report.html`——内置播放器、问题时间点一键跳转、全部抽帧拼图，还能把新旧两版视频并排做同步盲评，或与参考片节奏基线对照。需要手动精修时，一键导出分轨清晰的剪映 / CapCut 草稿，完整保留竖屏裁切构图、可编辑花字、自动生成的标准响度混音轨与静音保留的分轨素材，并附带导出后成片帧数与 AAC 音画偏移检查工具。
 
 ## 架构与两个自包含技能
 
-仓库包含两个可独立安装的技能：**`video-recap`** 负责完整的视频剪辑与解说生产；**`video-reference`** 按需在本地拆解一部你喜欢的参考成片，分析它的前 3 秒钩子、剧情压缩密度、删废话节奏和配乐起伏，生成不含原片剧透的参考笔记 `REFERENCE_NOTES.md`。
+仓库包含两个可独立安装的技能：**`video-recap`** 负责完整的视频剪辑与解说生产；**`video-reference`** 按需在本地拆解一条或多条你喜欢的参考成片，提取前 3 秒钩子细抽帧、画幅版式、剧情压缩密度、删废话节奏和配乐起伏，生成不含原片剧透的参考笔记 `REFERENCE_NOTES.md` 与风格基线 `reference_metrics.json`。
 
 项目所有方案和笔记都保存为人类可直接修改的 Markdown（`BRIEF.md`、`MEDIA_NOTES.md`、`EDIT_PLAN.md`、`PROMO.md`），全部命令行工具则围绕同一份 `timeline.json` v3 读写交接。
 
@@ -74,7 +72,7 @@ flowchart LR
 | 技能 | 包含内容 | 主要产出 |
 |---|---|---|
 | [`video-recap`](skills/video-recap/) | 6 支核心工具（探测、抽帧、转写、配音、渲染、质检）、7 支按需配套工具（长篇配镜、人声分离、音乐卡点、对白精剪、横转竖、花字包装、剪映导出）、4 套片型方案与 3 篇公共心法 | `out/final.mp4`、`timeline.json`、`check.json`、`out/qa/report.html`、`out/jianying/` |
-| [`video-reference`](skills/video-reference/) | 1 支纯本地参考拆片工具 `analyze_reference.py`，输出节奏与声画指标及抽帧拼图 | `reference_metrics.json`、`contact_sheet.jpg`、`REFERENCE_NOTES.md` |
+| [`video-reference`](skills/video-reference/) | 纯本地参考拆片工具 `analyze_reference.py`，支持单片拆解与多片风格基线聚合，输出前 3 秒细抽帧、全片拼图与节奏声画指标 | `reference_metrics.json`、`hook_3s.jpg`、`contact_sheet.jpg`、`REFERENCE_NOTES.md` |
 
 ## 安装
 
@@ -173,8 +171,8 @@ ClawHub 分发清单见 [.clawhub/publish.json](.clawhub/publish.json)，历次�
 |---|---|
 | **四套片型与剪辑心法** | [混剪 30-60s](skills/video-recap/references/playbooks/montage-short.md) · [原声对白快剪 30-90s](skills/video-recap/references/playbooks/dialogue-fastcut.md) · [快节奏解说 1-2m](skills/video-recap/references/playbooks/commentary-short.md) · [长篇跨集解说 15-40m](skills/video-recap/references/playbooks/long-form-recap.md) · [节奏与爆点](skills/video-recap/references/craft/pacing-and-story.md) · [取景与文字](skills/video-recap/references/craft/framing-and-text.md) · [声音与配乐](skills/video-recap/references/craft/sound-and-music.md) |
 | **工具契约与远程边界** | [timeline.json v3 契约](skills/video-recap/references/timeline-schema.md) · [动态花字与音效](skills/video-recap/references/packaging-and-sfx.md) · [剪映草稿导出](skills/video-recap/references/jianying-export.md) · [远程调用披露](skills/video-recap/references/remote-services.md) |
-| **仓库架构与工程规范** | [仓库架构说明](docs/architecture.md) · [生产能力边界与验收原则](docs/production-boundaries.md) · [多轨时间线与剪映协议](docs/timeline-and-jianying.md) · [单测体系](tests/README.md) |
-| **案例与实用指南** | [《这一秒过火》归档案例](examples/guohuo-60s/) · [影视解说文案指南](docs/video-recap-script-writing.md) · [AI 视频分析防编造指南](docs/ai-video-analysis-without-invented-plot.md) |
+| **仓库架构与工程规范** | [仓库架构说明](docs/architecture.md) · [生产能力边界与验收原则](docs/production-boundaries.md) · [多轨时间线与剪映协议 (EN)](docs/timeline-and-jianying.md) · [单测体系](tests/README.md) |
+| **实战与选型指南** | [影视解说文案指南](docs/video-recap-script-writing.md) · [AI 视频分析防编造指南](docs/ai-video-analysis-without-invented-plot.md) · [导出剪映草稿继续精修](docs/capcut-jianying-draft-export.md) · [开源 AI 影视解说工具对比](docs/open-source-ai-video-recap-tools.md) |
 
 ## 致谢与许可
 

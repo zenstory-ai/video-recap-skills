@@ -26,14 +26,14 @@
 |---|---|---|---|
 | `video-recap` | 核心内部模块（6） | `_common.py`、`_audio.py`、`_subtitles.py`、`_models.py`、`_vision.py`、`_qc_probes.py` | 媒体封装/原子 I/O、闪避与响度拉齐、双色 SRT/ASS 字幕、SHA-256 开源模型缓存、YuNet+YOLOX-s ONNX 视觉与安全区、非阻断质检探针与单文件看片页 |
 | `video-recap` | 核心本地 CLI（6） | `probe.py`、`frames.py`、`transcribe.py`、`tts.py`、`render.py`、`check.py` | 探测与分片型自检、定向抽帧与重取景预览、停顿分块与视觉活跃段、配音测时、渲染（含 J/L-Cut 与自动响度）、双层质检与 `report.html` A/B 对比 |
-| `video-recap` | 按需配套工具（7） | `plan.py`、`separate.py`、`beats.py`、`tighten.py`、`reframe.py`、`packaging.py`、`export_jianying.py` | 长篇逐句配镜、原乐分离与能量守卫、BGM 起段与重拍吸附、去空隙与反应插入镜、VLM+小模型横转竖、通用开源花字与防撞音效、剪映导出 |
+| `video-recap` | 按需配套工具（7 + 1 私有） | `plan.py`、`separate.py`、`beats.py`、`tighten.py`、`reframe.py`、`packaging.py`、`export_jianying.py`（及私有 `_jy_media.py`） | 长篇逐句配镜、原乐分离与能量守卫、BGM 起段与重拍吸附、去空隙与反应插入镜、VLM+小模型横转竖、动态花字与防撞音效、剪映导出 |
 | `video-recap` | 片型与心法文档 | `references/playbooks/*.md`、`references/craft/*.md` | 四大片型独立工作流与验收尺子、跨片型公共剪辑心法 |
-| `video-reference` | 独立拆片技能（1） | `analyze_reference.py` | 本地实测前 3 秒爆点、压缩密度、删废话空隙、音频起伏、镜长切点与拼图 |
+| `video-reference` | 独立拆片技能（1 + 1 私有） | `analyze_reference.py`（及私有 `_baseline.py`） | 本地实测单片或多片基线：前 3 秒钩子细抽帧、画幅版式、压缩密度、删废话空隙、音频起伏、镜长切点与拼图 |
 
 ## 自动化架构约束与预算检查
 
 运行 `python3 scripts/test.py orchestrator` 自动核验以下约束：
 
 - **技能文档预算**：单份 `SKILL.md <= 4,300` 字符、单份参考 `<= 2,500` 字符、全仓 `skills/**/*.md <= 26,000` 字符。
-- **运行时 Python 预算**：单文件 `<= 550` 行、全仓 `skills/*/scripts/**/*.py <= 9,500` 行、单技能 `<= 20` 个 `.py` 文件、环境变量总数 `<= 25` 个。
+- **运行时 Python 预算**：单文件 `<= 550` 行、全仓 `skills/*/scripts/**/*.py <= 9,900` 行、单技能 `<= 20` 个 `.py` 文件、环境变量总数 `<= 25` 个。
 - **隔离与代码规范**：禁止跨技能导入或路径引用、技能内 import 图无环、核心模块不导入配套工具、所有脚本可在 `python -I` 隔离拷贝下独立导入、所有文本 I/O 显式指定 `encoding="utf-8"`。

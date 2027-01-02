@@ -30,13 +30,16 @@ All top-level fields except `schema_version`, `canvas`, `sources`, and `video` a
     {
       "id": "v1", "source": "s1", "in": 12.4, "out": 18.2,
       "focus": [0.5, 0.35],
+      "pan": {"from": [0.38, 0.35], "to": [0.62, 0.35], "start_s": 0.4, "end_s": 2.4},
+      "reframe_hint": {"keep": "auto", "crop_bottom": 0.11},
+      "locked": false, "color": {"dehaze_luma": 0.08},
       "audio": "keep", "audio_gain": 1.0,
       "keep_windows": [[13.1, 15.0]]
     }
   ],
   "audio": {
     "narration": [
-      {"id": "n1", "at": 0.3, "file": "media/vo/n1.wav", "text": "2026年开篇", "spoken_text": "二零二六年开篇", "gain": 1.0, "duration": 2.75}
+      {"id": "n1", "at": 0.3, "file": "media/vo/n1.wav", "text": "开场先亮底牌", "spoken_text": "开场先亮底牌", "gain": 1.0, "duration": 2.75}
     ],
     "bgm": [
       {"id": "b1", "source": "bgm1", "in": 0.0, "at": 0.0, "out": 42.0, "loop": true, "gain": 0.25, "fade_in": 0.3, "fade_out": 1.5}
@@ -53,25 +56,26 @@ All top-level fields except `schema_version`, `canvas`, `sources`, and `video` a
     }
   ],
   "subtitles": [
-    {"start": 0.3, "end": 3.05, "text": "2026年开篇", "style": "narration"}
+    {"start": 0.3, "end": 3.05, "text": "开场先亮底牌", "style": "narration"}
   ],
   "subtitle_style": {
     "font_name": "PingFang SC", "font_file": null, "font_size": 46,
-    "primary_color": "#FFFFFF", "outline_color": "#000000",
+    "primary_color": "#FFFFFF", "narration_color": "#FFE600", "dialogue_color": "#FFFFFF", "outline_color": "#000000",
     "outline": 2.0, "shadow": 1.5, "glow": 1.2, "max_chars": 15,
     "safe_y": [0.72, 0.82], "strip_trailing_punct": true
   },
   "mix": {
     "target_lufs": -14.0, "true_peak_dbtp": -1.5,
+    "auto_balance_voices": true,
     "duck": {"under_narration": 0.18, "fade_s": 0.25, "bridge_s": 0.5}
   }
 }
 ```
 
-- **`video[]`** — sequential source clips (`in` / `out` and `keep_windows` in source seconds). `video[].crop` uses source pixels; `canvas.viewport`, `overlays[].rect`, and `subtitle_style.safe_y` use normalized `[0.0, 1.0]` top-left canvas coordinates, while `video[].focus` `[cx, cy]` is the subject's normalized position inside the source (or post-`crop`) frame that `fit="cover"` centers (clamped to avoid black bars). `export_jianying.py` converts both `video[]` framing (`viewport.fit`, `crop`, `focus` → JianYing `clip.scale`, `clip.transform`, `material.crop`) and `overlays[].rect` into JianYing's center-origin Y-up coordinates, maps `overlays[].kinetic` to editable text tracks, and uses `safe_y` for the subtitle track's vertical position. There are no `flash_guard` or `voice_over_bgm_db` fields: `check.py` flags clips shorter than 0.1 s as a `flash_sliver` review hint, and `plan.py` aligns original-dialogue edges to nearby source cuts so no stray frames of the neighbouring shot slip in.
-- **`audio.narration[]`** — synthesized TTS clips with measured `duration` (no speed-warping). Optional `spoken_text` feeds TTS while clean `text` feeds subtitles.
-- **`audio.bgm[]` & `audio.sfx[]`** — optional looped BGM and real-audio SFX tracks. BGM keeps a constant bed `gain` by default (only ducks if `mix.duck.bgm_under_narration` is explicitly set below `gain`). `render.py` builds ffmpeg `volume=` filters with `_audio.py::ducking_filters` and `export_jianying.py` emits volume keyframes with `_audio.py::ducking_keyframes`; both derive from the same coalesced narration windows, so the curve is identical.
-- **`overlays[]`** — static RGBA PNG plates (from `packaging.py apply`) or transparent animated video overlays (`.mov` ProRes 4444 / `.webm` VP9 from `packaging.py remotion-render`). `motion` is `none` or `slide_up`; there is no zoom/pan.
+- **`video[]`** — sequential source clips (`in` / `out` and `keep_windows` in source seconds). `video[].crop` uses source pixels; `canvas.viewport`, `overlays[].rect`, and `subtitle_style.safe_y` use normalized `[0.0, 1.0]` top-left canvas coordinates, while `video[].focus` `[cx, cy]` is the subject's normalized position inside the source (or post-`crop`) frame that `fit="cover"` centers (clamped to avoid black bars). Optional `video[].pan` (`{"from": [cx0, cy0], "to": [cx1, cy1], "start_s": ..., "end_s": ...}`, clip-relative seconds with `end_s - start_s >= 0.35s`) eases smoothly between two focus points when `fit="cover"`. `export_jianying.py` converts `video[]` static framing (`viewport.fit`, `crop`, `focus` → JianYing `clip.scale`, `clip.transform`, `material.crop`) and `overlays[].rect` into JianYing's center-origin Y-up coordinates, holds `video[].pan` clips at their start/end midpoint with an export note to add keyframes in JianYing, maps `overlays[].kinetic` to editable text tracks, and uses `safe_y` for the subtitle track's vertical position. There are no `flash_guard` or `voice_over_bgm_db` fields: `check.py` flags clips shorter than 0.10 s as `flash_sliver` and 0.10–0.24 s clips as `flash_frame_short_clip` review hints, while `plan.py` aligns original-dialogue edges to nearby source cuts so no stray frames of the neighbouring shot slip in.
+- **`audio.narration[]`** — synthesized TTS clips with measured `duration` (optional synthesis-time `--speed`, never post-render speed-warping). Optional `spoken_text` feeds TTS while clean `text` feeds subtitles.
+- **`audio.bgm[]` & `audio.sfx[]`** — optional looped BGM and real-audio SFX tracks. BGM keeps a constant bed `gain` by default (only ducks if `mix.duck.bgm_under_narration` is explicitly set below `gain`), while `mix.duck.under_narration` ducks retained original clip audio. `render.py` builds ffmpeg `volume=` filters with `_audio.py::ducking_filters` and `export_jianying.py` emits volume keyframes with `_audio.py::ducking_keyframes`; both derive from the same coalesced narration windows, so the curve is identical.
+- **`overlays[]`** — static RGBA PNG plates (from `packaging.py apply` / `packaging.py kinetic`) or transparent animated video overlays (`.mov` ProRes 4444 / `.webm` VP9 from `packaging.py remotion-render`). Overlay `motion` is `none` or `slide_up` (in-shot camera panning lives on `video[].pan`, not `overlays[]`).
 - **`subtitles[]` & `subtitle_style`** — display-ready narration and original-dialogue subtitles with semantic balanced wrapping and `strip_trailing_punct` (default `true`). `font_file` makes `render.py` pass its directory to libass as `fontsdir`; `font_name` must match that file's font family name. RTL scripts (such as Arabic) are detected automatically (or configured via `rtl`, `language`, or `encoding`) to emit ASS `Encoding=-1`. Optional top-level `end_fade_s` applies smooth outro A/V fade-out after the final spoken line without dimming or ducking speech.
 
 ## Standalone 剪映 / JianYing export (`export_jianying.py`)
@@ -88,7 +92,7 @@ python3 skills/video-recap/scripts/export_jianying.py timeline.json --out-dir ou
 - all segment times converted to integer microseconds at one boundary;
 - narration, BGM, and SFX exported as separate audio tracks; base video clips and image/animated-video overlays exported as video tracks; subtitles exported as `type: subtitle` text tracks with UTF-16 character ranges;
 - native `KFTypeVolume` keyframes (from `_audio.py::ducking_keyframes`) and split BGM loops remain editable;
-- framing & kinetic export: `video[].crop` / `focus` and `canvas.viewport.fit` map to JianYing `clip.scale`, `clip.transform`, and `material.crop`; `overlays[].kinetic` maps to native editable text segments; not exported: overlay `fade_in` / `fade_out` / `motion`, and every `subtitle_style` field except `safe_y` (subtitles are plain white text with no line wrapping or trailing-punctuation stripping);
+- framing & kinetic export: `video[].crop` / `focus` and `canvas.viewport.fit` map to JianYing `clip.scale`, `clip.transform`, and `material.crop` (`video[].pan` uses its midpoint focus and emits a note); `overlays[].kinetic` maps to native editable text segments; not exported: `video[].pan` animation keyframes, overlay `fade_in` / `fade_out` / `motion`, and every `subtitle_style` field except `safe_y` (subtitles are plain white text with no line wrapping or trailing-punctuation stripping);
 - half-open interval allocation: adjacent segments reuse a track, while overlapping video/overlay/text material moves to a numbered sibling track.
 
 The upstream README's “verified with 剪映 v10.1.0” is an application smoke-test claim; embedded `5.9.5-beta1` is the upstream JSON template profile, not a claim that this project installs or emulates 剪映 5.9.5.
@@ -118,7 +122,7 @@ The adapter deep-copies the pinned MIT templates (`duo-video@ef4eb46`) before po
 | `timeline.json` v3 | JianYing draft output |
 | --- | --- |
 | `video[]` clips + original-audio ducking | `materials.videos` + base video track segments with `KFTypeVolume` keyframes |
-| `audio.narration[]`, `audio.bgm[]`, `audio.sfx[]` | Separate `materials.audios` tracks; looped BGM split into windowed pieces with ducking keyframes |
+| `audio.narration[]`, `audio.bgm[]`, `audio.sfx[]` | Separate `materials.audios` tracks; looped BGM split into windowed pieces (constant bed gain by default; ducking keyframes emitted only when `mix.duck.bgm_under_narration` is set) |
 | `overlays[]` (PNG or `.mov`/`.webm` video) | `type: photo` (images) or `type: video` (animated overlays) bundled into `Resources/local/{image,video}/` on overlay track(s) with `rect` converted to center-origin transforms (fades and motion dropped) |
 | `subtitles[]` + `subtitle_style.safe_y` | `type: subtitle` white text materials with UTF-16 ranges, placed vertically from `safe_y` |
 

@@ -1,10 +1,10 @@
-# 通用开源动态花字、Remotion 包装与音效规范
+# 动态花字、Remotion 包装与音效规范
 
 视觉包装与音效由数据驱动，所有运行时布局写入 `timeline.json`（`canvas`、`overlays[]`、`audio.sfx[]`、`subtitle_style`），供 `render.py` 渲染并由 `export_jianying.py` 导出。宣发标题与封面选帧写在 `PROMO.md`，不与渲染配置混用。
 
-## 1. 通用开源动态花字原语（`kinetic`，默认主路径）
+## 1. 动态花字原语（`kinetic`，默认主路径）
 
-严格限定为通用开源原语（通用开源字体 + 避人脸/避底栏字幕/避原片台标热区自动定位，不做任何商业平台专属包装模板）：
+使用开源字体并结合人脸框、底栏字幕区与画面四角台标热区自动选位：
 
 ```bash
 python3 scripts/packaging.py kinetic timeline.json --items kinetic.json \

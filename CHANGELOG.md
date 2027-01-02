@@ -10,6 +10,14 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- 精修双语 `README`、插件描述、`video-recap` 技能与 `docs/` 文档：统一片型与流程专业表述，补齐 `v1.2` 横转竖缓移（`pan`）、外挂字幕词级对齐与多参考片基线说明，理清合成期语速（`--speed`）、BGM 默认恒定铺底与短镜两档质检提示口径。
+
+### Removed
+
+- 移除已废弃 `v0.7` 归档目录 `examples/guohuo-60s/` 及首屏旧版本归档提示。
+
 ## [1.2.0] - 2026-12-30
 
 竖屏取景可以缓移，成片切点逐帧复核，剪映导出补齐裁切、混音与透明素材。已预乘 Alpha 的 `.mov` 叠层导出剪映前需标记 `alpha_mode: "premultiplied"`，用过 `recap.narration_gain` 的工程请看 `Removed`，其余工程无需迁移。
