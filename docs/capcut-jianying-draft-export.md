@@ -26,7 +26,7 @@
 |---|---|
 | **视频主轨** | `video[]` 多源片段的源入出点（保留完整源素材引用，进剪映后可随时拖拽入出点微调帧数），附带与 `render.py` 同一条曲线的 `KFTypeVolume` 原声闪避关键帧，并自动换算 `canvas.viewport.fit` / `crop` / `focus` 为剪映缩放、位移与裁切参数，保持竖屏构图与成片一致。`video[].pan` 缓移暂不映射，草稿按起止中点定镜并在导出提示里点名片段，请在剪映补位置关键帧 |
 | **叠加视频 / 花字轨** | `overlays[]` 声明的透明动态视频（`packaging.py remotion-render` 产出的 ProRes 4444 `.mov` / VP9 `.webm`）或静态 `@2x` PNG 标题与卡片图层，按 `rect` 换算为剪映中心原点坐标；带 `kinetic` 元数据的动态花字同步映射为原生可编辑文字轨；淡入淡出与 `slide_up` 动效不导出 |
-| **多路独立音频轨** | 旁白 `audio.narration[]`、循环背景音乐 `audio.bgm[]`（带同源闪避关键帧）与真实素材音效 `audio.sfx[]` 分别独立成轨 |
+| **多路独立音频轨** | 旁白 `audio.narration[]`、循环背景音乐 `audio.bgm[]`（默认恒定铺底，仅显式配置 `mix.duck.bgm_under_narration` 时写入闪避关键帧）与真实素材音效 `audio.sfx[]` 分别独立成轨 |
 | **可编辑字幕轨** | `subtitles[]` 逐条转为剪映原生白色文本（按 UTF-16 计算字符范围）；`subtitle_style` 只取 `safe_y` 定垂直位置，不折行、不去行尾标点 |
 
 主视频决定全片时长。音频、字幕和包装越界时会截短或跳过，并在导出提示中给出说明。时间线有响度或真峰目标时默认启用混音轨 `master`，原声拆轨，分轨静音保留。要重新调整声音，请关闭混音轨并恢复所需分轨，或导出时指定 `--audio-mode editable`。混音要先由 `render.py` 渲染，时间线渲染不了时（出入点越界、有声变速等）导出会停下并给出原因，`--audio-mode editable` 可跳过混音只导出分轨。

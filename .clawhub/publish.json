@@ -13,14 +13,14 @@
         "automation",
         "knowledge"
       ],
-      "displayName": "视频解说总入口",
+      "displayName": "视频剪辑与解说",
       "disposition": "publish",
       "excludeReason": "",
       "include": [
         "**/*"
       ],
       "maintainer": "worldwonderer",
-      "packageDigest": "ef74565d87a0f5be7c50df3f4435c6935f887ce800a93de34dee893a12063cb9",
+      "packageDigest": "dc112fabac48f46558cda67d3f0d19ca608bc2b24607e9c3ecf537338e2fcf35",
       "path": "skills/video-recap",
       "publisher": "worldwonderer",
       "rebuildOn": [],
@@ -41,7 +41,7 @@
         "ffmpeg",
         "content-creation"
       ],
-      "version": "4.6.1"
+      "version": "4.6.2"
     },
     {
       "catalogMigration": true,

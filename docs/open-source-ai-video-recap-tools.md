@@ -1,8 +1,8 @@
-# 开源 AI 影视解说工具怎么选：8 个项目按使用方式对比（2026）
+# 开源 AI 影视解说工具怎么选：8 个项目按使用方式对比
 
 把一段长视频做成中文解说短片，目前主流的开源项目按交互形态可以分为四类：**本地网页界面**（NarratoAI）、**桌面客户端**（dramaxis、解说猫 JSM、superAIAutoCutVideo、JJYB_AI_VideoAutoCut）、**命令行工具**（movie-narrator），以及**装进编程 Agent 的技能包**（video-recap-skills、narrator-ai-cli-skill）。挑选时先看你习惯哪种操作方式，再重点核对四件事：它靠什么“看懂”画面与对白、背后的大模型和配音怎么收费、能不能导出剪映草稿二次精修，以及开源许可证是否允许商用。
 
-> 利益相关说明：本文由 `video-recap-skills` 维护团队整理，`video-recap-skills` 亦在对比表格中。所有项目均按同一套客观维度罗列，信息取自各项目公开仓库、README 与 LICENSE（截至 2026-10-31）；星标数与更新日期会随时间变化，选型前建议点击仓库链接核对最新状态。表中标为“未说明”仅代表其公开 README 未记载，不代表一定没有该功能。
+> 利益相关说明：本文由 `video-recap-skills` 维护团队整理，`video-recap-skills` 亦在对比表格中。所有项目均按同一套客观维度罗列，第三方项目信息取自各公开仓库、README 与 LICENSE（2026-10-31 快照），本仓库能力按当前 `v1.2` 版本同步；星标数与更新日期会随时间变化，选型前建议点击仓库链接核对最新状态。表中标为“未说明”仅代表其公开 README 未记载，不代表一定没有该功能。
 
 ## 一、8 个开源项目横向对比总表
 
@@ -15,7 +15,7 @@
 | [superAIAutoCutVideo](https://github.com/xiaohu2206/superAIAutoCutVideo) | 桌面应用（Tauri + FastAPI），安装包通过网盘分发 | MIT | 209 / 2026-04-19 | FunASR 转字幕 + moondream 看抽帧；短剧解说目前仅依赖字幕分析 | TTS 可选 Edge、腾讯云、Qwen3-TTS | 支持 | 接入 OpenRouter 等聚合接口 |
 | [解说猫 JSM](https://github.com/UUUBBB/JSM) | Windows 桌面客户端（从 Releases 下载安装包） | 仓库未声明 | 69 / 2026-07-02 | Gemini 分析场景、角色与剧情 + TransNet 切镜头（需本地 GPU） | TTS 可选 Edge、IndexTTS、CosyVoice、豆包 | 支持，另可导出 CapCut 与 Premiere XML | 用户自配；更新日志提及需激活码授权，具体价格未公开 |
 | [narrator-ai-cli-skill](https://github.com/NarratorAI-Studio/narrator-ai-cli-skill) / [narrator-ai-cli](https://github.com/NarratorAI-Studio/narrator-ai-cli) | Agent Skill + 命令行，实际调用商业平台 Narrator AI | MIT（仅客户端） | 3,080 / 2026-07-05；CLI 146 / 2026-07-27 | 在商业平台服务端完成，具体算法未公开 | 服务端云合成，平台内置成套影片、BGM 与音色库 | 未说明 | 需向平台厂商申请 API Key，按积分充值扣费 |
-| [video-recap-skills](https://github.com/zenstory-ai/video-recap-skills)（本项目） | Agent Skill，装进 Claude Code、Google Antigravity (AGY)、Codex、OpenCode、OpenClaw | MIT | 598 / 2026-12-20 | 本机停顿分块字幕 + 无声视觉活跃段探测 + `frames.py` 定向抽帧，由宿主多模态 Agent 结合四大片型 Playbook 看片编排 | 统一 `timeline.json` v3；本机 FFmpeg 渲染、Demucs 原乐分离、频谱卡点、ONNX 横转竖、通用动态花字/Remotion 与单文件 `report.html` 看片页；TTS 本地离线优先，可选 Fish Audio / OpenAI / IndexTTS | 支持（含竖屏构图与花字轨导出 `export_jianying.py`） | 默认本地运行零额外 API 费用；看片写稿直接用宿主 Agent，云端 ASR/TTS 按需选用 |
+| [video-recap-skills](https://github.com/zenstory-ai/video-recap-skills)（本项目） | Agent Skill，装进 Claude Code、Google Antigravity (AGY)、Codex、OpenCode、OpenClaw | MIT | 见仓库实时徽标 / v1.2 | 本机停顿分块字幕 + 无声视觉活跃段探测 + `frames.py` 定向抽帧，由宿主多模态 Agent 结合四大片型 Playbook 看片编排 | 统一 `timeline.json` v3；本机 FFmpeg 渲染、Demucs 原乐分离、频谱卡点、ONNX 横转竖与缓移、动态花字/Remotion 与单文件 `report.html` 看片页；TTS 本地离线优先，可选 Fish Audio / OpenAI / IndexTTS | 支持（含竖屏构图与花字轨导出 `export_jianying.py`） | 默认本地运行零额外 API 费用；看片写稿直接用宿主 Agent，云端 ASR/TTS 按需选用 |
 
 此外还有三个常被搜到的相关仓库：
 - [video-recap-skills-plus](https://github.com/ops120/video-recap-skills-plus)：基于本仓库早期版本派生的扩展分支，加入了原片字幕位置检测、音色克隆与旁白期间静音原声（本仓库不做字幕带自动检测，由 Agent 看 `frames.py --crop` 局部裁切图判断硬字幕位置后用 `recap.crop` 裁掉；TTS 只发送音色 ID，不做参考音频克隆）。
@@ -26,7 +26,7 @@
 
 - **想要点点鼠标就能用的图形界面**：优先看 **NarratoAI**。它社区体量最大，提供开箱即用的 Windows / macOS 整合包，不挑本地显卡，对接的国内配音接口也很全。如果主力用 Windows，还可以对比 **JJYB_AI_VideoAutoCut**（对配音时长与镜头长度的对齐处理很扎实，但注意其许可证禁止未授权商用）与 **解说猫 JSM**（支持导出 Premiere XML，但依赖本地 GPU 且需激活码）。
 - **想尽量在自己电脑上跑免费本地模型**：重点看 **dramaxis** 和 **movie-narrator**。两者都能直接挂本地 Ollama 模型；dramaxis 还能用本地 Whisper 跑字幕提取。movie-narrator 采用“先抓 TMDB 影评资料写稿、再回头找画面配对”的逆向做法，适合公开资料丰富的院线老电影，但需留意其 AGPL-3.0 协议及 Edge-TTS 的非商用限制。
-- **平时已经在用 Claude Code、Google Antigravity (AGY)、Codex 等编程 Agent**：对比 **video-recap-skills** 与 **narrator-ai-cli-skill**。后者是商业 SaaS 平台的命令行入口，理解、写稿和渲染都在厂商服务端完成，按积分扣费；**video-recap-skills** 默认完全在本机运行：按「极简拉片 → 四大片型 Playbook（混剪/对白快剪/营销号解说/长篇解说）→ 视听原子 CLI（含 Demucs 分离、频谱卡点、ONNX 横转竖、通用动态花字与剪映导出）→ 双层质检与 `report.html` 盲评页」围绕统一 `timeline.json` v3 完成全流程，由宿主多模态 Agent 做编导判断，云端 ASR/TTS 完全按需自选。
+- **平时已经在用 Claude Code、Google Antigravity (AGY)、Codex 等编程 Agent**：对比 **video-recap-skills** 与 **narrator-ai-cli-skill**。后者是商业 SaaS 平台的命令行入口，理解、写稿和渲染都在厂商服务端完成，按积分扣费；**video-recap-skills** 默认完全在本机运行：按「极简拉片 → 四大片型 Playbook（混剪/对白快剪/快节奏剧情解说/长篇解说）→ 视听原子 CLI（含 Demucs 分离、频谱卡点、ONNX 横转竖、动态花字与剪映导出）→ 双层质检与 `report.html` 盲评页」围绕统一 `timeline.json` v3 完成全流程，由宿主多模态 Agent 做编导判断，云端 ASR/TTS 完全按需自选。
 
 ## 三、动手前建议核对的三件事
 
